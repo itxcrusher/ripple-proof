@@ -1,3 +1,5 @@
 dbt-core==1.11.17
 dbt-duckdb==1.9.6
+# dbt-core also accepts sqlparse 0.5.5, which has published advisories.
+sqlparse==0.6.1
 ruamel.yaml==0.18.17

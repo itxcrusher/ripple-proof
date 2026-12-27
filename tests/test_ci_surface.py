@@ -194,6 +194,11 @@ class DependencyPinSurfaceTests(unittest.TestCase):
             set(requirement_lines(VALIDATION_REQUIREMENTS)),
         )
 
+    def test_validation_tree_cannot_keep_an_affected_sqlparse(self):
+        # dbt-core accepts affected releases, so an existing environment would
+        # keep one unless the fixed release is pinned.
+        self.assertEqual(exact_pins(VALIDATION_REQUIREMENTS)["sqlparse"], "0.6.1")
+
     def test_live_http_surface_uses_supported_patched_versions(self):
         runtime = exact_pins(RUNTIME_REQUIREMENTS)
 

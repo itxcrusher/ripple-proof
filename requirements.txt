@@ -1,8 +1,8 @@
 # The canonical campaign in examples/generated-ripple-proof-resolved was
-# captured with acryl-datahub 1.5.0.6, fastmcp 3.4.0 and mcp 1.28.1. These pins
-# are later releases with the published advisories fixed. acryl-datahub 1.7.0.11
-# and later also drop the setuptools dependency, which 1.7.0.10 and earlier cap
-# below its fixed release.
+# captured while the pins were acryl-datahub 1.5.0.6, fastmcp 3.4.0 and mcp
+# 1.28.1. The fastmcp and mcp pins below are later releases with the published
+# advisories fixed. acryl-datahub 1.7.0.11 and later drop the setuptools
+# dependency, which 1.4.0.1 through 1.7.0.10 cap below its fixed release.
 acryl-datahub==1.7.0.20
 mcp-server-datahub==0.6.0
 fastmcp==3.4.17

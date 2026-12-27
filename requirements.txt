@@ -1,12 +1,14 @@
-acryl-datahub==1.5.0.6
+# The canonical campaign in examples/generated-ripple-proof-resolved was
+# captured with acryl-datahub 1.5.0.6, fastmcp 3.4.0 and mcp 1.28.1. These pins
+# are later releases with the published advisories fixed. acryl-datahub 1.7.0.11
+# and later also drop the setuptools dependency, which 1.7.0.10 and earlier cap
+# below its fixed release.
+acryl-datahub==1.7.0.20
 mcp-server-datahub==0.6.0
-# Pinned for reproducibility: the version every captured campaign was validated
-# against. 3.4.5 splits into a fastmcp-slim distribution but imports correctly;
-# re-verified in a clean environment 2026-08-09.
-fastmcp==3.4.0
+fastmcp==3.4.17
 fastapi==0.141.1
 python-dotenv==1.2.2
-mcp==1.28.1
+mcp==1.30.0
 openai==2.46.0
 ruamel.yaml==0.18.17
 # Starlette 1.3.1 clears the published multipart, FileResponse range, and

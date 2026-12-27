@@ -169,13 +169,10 @@ class TestsWorkflowSurfaceTests(unittest.TestCase):
         self.assertIn("-r requirements-validation.txt", self.workflow)
         self.assertEqual(exact_pins(AUDIT_REQUIREMENTS), {"pip-audit": "2.10.1"})
 
-    def test_dependency_audit_suppresses_only_the_documented_advisory(self):
-        # PYSEC-2026-3447 (setuptools) is fixed in 83.0.0, but every published
-        # acryl-datahub release caps setuptools<82.0.0, so the fix is
-        # unreachable. That is the ONLY advisory the audit may suppress; any
-        # new ignore must be justified here deliberately.
-        ignored = re.findall(r"--ignore-vuln\s+(\S+)", self.workflow)
-        self.assertEqual(ignored, ["PYSEC-2026-3447"])
+    def test_dependency_audit_suppresses_no_advisory(self):
+        # Every published advisory in both trees has a reachable fix, so the
+        # audit runs without exceptions. Any new ignore must be justified here.
+        self.assertNotIn("--ignore-vuln", self.workflow)
 
 
 class DependencyPinSurfaceTests(unittest.TestCase):
@@ -197,7 +194,8 @@ class DependencyPinSurfaceTests(unittest.TestCase):
     def test_live_http_surface_uses_supported_patched_versions(self):
         runtime = exact_pins(RUNTIME_REQUIREMENTS)
 
-        self.assertEqual(runtime["fastmcp"], "3.4.0")
+        self.assertEqual(runtime["fastmcp"], "3.4.17")
+        self.assertEqual(runtime["mcp"], "1.30.0")
         self.assertEqual(runtime["fastapi"], "0.141.1")
         self.assertEqual(runtime["starlette"], "1.3.1")
         self.assertEqual(runtime["python-multipart"], "0.0.32")
@@ -205,12 +203,6 @@ class DependencyPinSurfaceTests(unittest.TestCase):
         # Every Starlette 0.x release carries the published multipart,
         # FileResponse range, or host-header advisories.
         self.assertTrue(runtime["starlette"].startswith("1."))
-        # Pinned so the runtime matches what the captured campaigns were
-        # validated against, not because later releases are broken. A previous
-        # version of this test asserted that 3.4.5 exposed no importable
-        # `fastmcp.FastMCP`; that was re-checked in a clean environment on
-        # 2026-08-09, found not to reproduce, and the claim was withdrawn.
-        self.assertEqual(runtime["fastmcp"], "3.4.0")
 
 
 if __name__ == "__main__":

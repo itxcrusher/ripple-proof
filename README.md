@@ -158,7 +158,7 @@ python -m pip install -e ".[live]"
 $env:PYTHONUTF8 = '1'
 datahub docker quickstart
 datahub docker check
-datahub init --username datahub --password datahub --token-duration no_expiry --force
+datahub init --username datahub --password datahub --token-duration one_month --force
 
 Copy-Item .env.example .env
 # Copy DATAHUB_GMS_TOKEN from ~/.datahubenv into .env, then run:
@@ -173,7 +173,7 @@ If the readiness check fails:
 
 - **Docker engine:** open Docker Desktop, wait until it reports that the engine is running, run `docker version`, then retry `ripple-proof doctor`.
 - **Local DataHub:** run `datahub docker check`. If the stack is missing, run `datahub docker quickstart`; wait for it to become healthy, then retry the doctor.
-- **Token or MCP read:** run `datahub init --username datahub --password datahub --token-duration no_expiry --force`, copy the new token from `~/.datahubenv` into `.env`, and retry. The doctor prints the failed boundary and a recovery action without printing the token.
+- **Token or MCP read:** run `datahub init --username datahub --password datahub --token-duration one_month --force`, copy the new token from `~/.datahubenv` into `.env`, and retry. The doctor prints the failed boundary and a recovery action without printing the token.
 
 Install the isolated validation dependencies when you want RippleProof to run the proposed repositories against DuckDB:
 
@@ -202,7 +202,7 @@ python -m pip install -e ".[live]"
 export PYTHONUTF8=1
 datahub docker quickstart
 datahub docker check
-datahub init --username datahub --password datahub --token-duration no_expiry --force
+datahub init --username datahub --password datahub --token-duration one_month --force
 
 cp .env.example .env
 # Copy DATAHUB_GMS_TOKEN from ~/.datahubenv into .env, then run:

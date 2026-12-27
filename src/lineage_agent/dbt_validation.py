@@ -41,8 +41,10 @@ KNOWN_TOKEN_RES = (
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
 )
 MODEL_RESULT_STATUS = "success"
+# dbt 1.9 prints "SKIP=n TOTAL=n". Later releases print "NO-OP=n" between them.
 SUMMARY_RE = re.compile(
-    r"Done\.\s+PASS=(\d+)\s+WARN=(\d+)\s+ERROR=(\d+)\s+SKIP=(\d+)\s+TOTAL=(\d+)",
+    r"Done\.\s+PASS=(\d+)\s+WARN=(\d+)\s+ERROR=(\d+)\s+SKIP=(\d+)\s+"
+    r"(?:NO-OP=(\d+)\s+)?TOTAL=(\d+)",
     re.IGNORECASE,
 )
 VERSION_RE = re.compile(r"Running with dbt[= ]([0-9][^\s]*)", re.IGNORECASE)
@@ -288,6 +290,13 @@ def _bounded_output(
     return tail[-limit:]
 
 
+def _summary_counts(match: re.Match[str]) -> str:
+    passed, warned, errored, skipped, no_op, total = match.groups()
+    # Shown only when dbt counted one, so the parts always add up to TOTAL.
+    no_op_part = f" NO-OP={no_op}" if int(no_op or 0) else ""
+    return f"PASS={passed} WARN={warned} ERROR={errored} SKIP={skipped}{no_op_part} TOTAL={total}"
+
+
 def _run_step(
     name: str,
     command: list[str],
@@ -312,7 +321,7 @@ def _run_step(
         output = f"{completed.stdout}\n{completed.stderr}".strip()
         match = SUMMARY_RE.search(output)
         summary = (
-            "PASS={0} WARN={1} ERROR={2} SKIP={3} TOTAL={4}".format(*match.groups())
+            _summary_counts(match)
             if match
             else ("Command completed successfully." if completed.returncode == 0 else "Command failed; inspect the bounded output.")
         )

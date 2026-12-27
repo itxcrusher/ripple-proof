@@ -174,6 +174,9 @@ class TestsWorkflowSurfaceTests(unittest.TestCase):
         # audit runs without exceptions. Any new ignore must be justified here.
         self.assertNotIn("--ignore-vuln", self.workflow)
 
+    def test_real_dbt_run_must_report_its_counts(self):
+        self.assertIn("Require result counts from every dbt seed and build", self.workflow)
+
 
 class DependencyPinSurfaceTests(unittest.TestCase):
     def test_direct_dependency_surfaces_use_exact_pins(self):

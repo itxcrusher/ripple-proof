@@ -123,6 +123,7 @@ jobs:
           python -m pip check
 
       - name: Validate the canonical four-root campaign with dbt and DuckDB
+        shell: bash
         env:
           PYTHONPATH: src
         run: |
@@ -132,7 +133,28 @@ jobs:
             --target-repo examples/dbt_finance_project \
             --target-repo examples/dbt_growth_project \
             --target-repo examples/dbt_operations_primary \
-            --target-repo examples/dbt_operations_shadow
+            --target-repo examples/dbt_operations_shadow \
+            | tee "$RUNNER_TEMP/dbt-validation.json"
+
+      - name: Require result counts from every dbt seed and build
+        run: |
+          python - "$RUNNER_TEMP/dbt-validation.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              projects = json.load(handle)["projects"]
+          counted = [
+              (project["repository"], step["name"], step["summary"])
+              for project in projects
+              for step in project["steps"]
+              if step["name"] in {"dbt-seed", "dbt-build"}
+          ]
+          missing = [entry for entry in counted if not entry[2].startswith("PASS=")]
+          if len(counted) != 2 * len(projects) or not counted or missing:
+              raise SystemExit(f"dbt results without counts: {missing or counted!r}")
+          print(f"All {len(counted)} dbt seed and build steps report their counts.")
+          PY
 
   postgres-integration:
     runs-on: ubuntu-latest

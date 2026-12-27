@@ -266,6 +266,49 @@ class DbtValidationTests(unittest.TestCase):
             self.assertNotIn(secret, step.output_tail)
         self.assertIn("<redacted>", step.output_tail)
 
+    def test_summary_keeps_the_counts_in_both_dbt_summary_formats(self):
+        # dbt 1.9 ends a run with "SKIP=n TOTAL=n". Later releases print
+        # "NO-OP=n" between the two.
+        cases = {
+            "1.9": (
+                "10:00:00  Done. PASS=3 WARN=1 ERROR=0 SKIP=0 TOTAL=4",
+                0,
+                "PASS=3 WARN=1 ERROR=0 SKIP=0 TOTAL=4",
+            ),
+            "1.11": (
+                "10:00:00  Done. PASS=3 WARN=1 ERROR=0 SKIP=0 NO-OP=0 TOTAL=4",
+                0,
+                "PASS=3 WARN=1 ERROR=0 SKIP=0 TOTAL=4",
+            ),
+            "1.11 failed build": (
+                "10:00:00  Done. PASS=1 WARN=0 ERROR=1 SKIP=2 NO-OP=0 TOTAL=4",
+                1,
+                "PASS=1 WARN=0 ERROR=1 SKIP=2 TOTAL=4",
+            ),
+            "1.11 with an exposure": (
+                "10:00:00  Done. PASS=3 WARN=0 ERROR=0 SKIP=0 NO-OP=1 TOTAL=4",
+                0,
+                "PASS=3 WARN=0 ERROR=0 SKIP=0 NO-OP=1 TOTAL=4",
+            ),
+        }
+        for label, (line, exit_code, expected) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as temp_dir:
+                completed = SimpleNamespace(returncode=exit_code, stdout=line, stderr="")
+                with mock.patch(
+                    "lineage_agent.dbt_validation.subprocess.run",
+                    return_value=completed,
+                ):
+                    step = _run_step(
+                        "build",
+                        ["dbt", "build"],
+                        work_root=Path(temp_dir),
+                        environment={},
+                        timeout_seconds=1,
+                    )
+
+                self.assertEqual(step.summary, expected)
+                self.assertEqual(step.status, "failed" if exit_code else "passed")
+
     def test_network_reliant_package_is_rejected_before_dbt_runs(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "warehouse"

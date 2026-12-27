@@ -176,6 +176,13 @@ class TestsWorkflowSurfaceTests(unittest.TestCase):
 
     def test_real_dbt_run_must_report_its_counts(self):
         self.assertIn("Require result counts from every dbt seed and build", self.workflow)
+        # An explicit bash shell sets pipefail. Without it the pipe into tee
+        # would hide a failed validation.
+        self.assertIn(
+            "- name: Validate the canonical four-root campaign with dbt and DuckDB\n"
+            "        shell: bash\n",
+            self.workflow,
+        )
 
 
 class DependencyPinSurfaceTests(unittest.TestCase):

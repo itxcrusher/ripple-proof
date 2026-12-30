@@ -14,7 +14,11 @@ DATASET_URN_RE = re.compile(
     r"^urn:li:dataset:\(urn:li:dataPlatform:([^,]+),(.+),([^)]+)\)$"
 )
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
-STAR_MACRO_RE = re.compile(r"\{\{[^}]*\bstar\s*\(")
+NUMBER_RE = re.compile(r"[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
+JINJA_CODE_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+STAR_MACRO_RE = re.compile(
+    r"\b(?:star|get_(?:filtered_)?columns_in_(?:relation|query))\s*\("
+)
 DOLLAR_QUOTE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 IGNORED_MODEL_DIRECTORIES = {"dbt_packages", "logs", "target", ".git"}
 
@@ -155,7 +159,7 @@ def replace_sql_identifier(sql: str, old: str, new: str) -> tuple[str, int]:
 
 
 def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
-    """Return executable identifiers and structural punctuation only.
+    """Return executable identifiers, structural punctuation, and value markers.
 
     This intentionally is not a SQL parser. It supplies a conservative preflight
     that can reject relation-scoped shapes before the lexical rewriter is used.
@@ -180,10 +184,13 @@ def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
             jinja_closing = "#}"
         if jinja_closing:
             index = _consume_until(sql, index + 2, jinja_closing, "Jinja block")
+            if jinja_closing == "}}":
+                tokens.append(("value", "jinja"))
             continue
 
         if sql[index] == "'":
             index = _consume_quoted(sql, index, "'")
+            tokens.append(("value", "string"))
             continue
         if sql[index] == '"':
             end = _consume_quoted(sql, index, '"')
@@ -201,6 +208,13 @@ def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
                 delimiter,
                 "dollar-quoted body",
             )
+            tokens.append(("value", "string"))
+            continue
+
+        number_match = NUMBER_RE.match(sql, index)
+        if number_match:
+            tokens.append(("value", "number"))
+            index = number_match.end()
             continue
 
         identifier_match = IDENTIFIER_RE.match(sql, index)
@@ -212,6 +226,30 @@ def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
             tokens.append(("punctuation", sql[index]))
         index += 1
     return tuple(tokens)
+
+
+def _projects_star(sql: str, tokens: tuple[tuple[str, str], ...]) -> bool:
+    """Report a `*` projection, but not `count(*)` or a multiplication.
+
+    A multiplication has an operand on both sides, so a `*` that starts a select
+    item, follows a dot, or ends a select item is a projection. The last case
+    covers `select distinct on (id) *`.
+    """
+    if any(STAR_MACRO_RE.search(code) for code in JINJA_CODE_RE.findall(sql)):
+        return True
+    starts = {
+        ("identifier", "select"),
+        ("identifier", "distinct"),
+        ("identifier", "all"),
+        ("punctuation", ","),
+        ("punctuation", "."),
+    }
+    ends = {("punctuation", ","), ("identifier", "from"), None}
+    padded = (None, *tokens, None)
+    return any(
+        token == ("punctuation", "*") and (before in starts or after in ends)
+        for before, token, after in zip(padded, padded[1:], padded[2:])
+    )
 
 
 def _unsupported_automatic_repair(sql: str, old: str) -> str | None:
@@ -268,19 +306,9 @@ def _unsupported_automatic_repair(sql: str, old: str) -> str | None:
             "multi-query SQL."
         )
 
-    # `*` as a projection, not `count(*)` or a multiplication. It carries the
-    # column through under its new name, which no lexical edit can see.
-    before_star = {
-        ("identifier", "select"),
-        ("identifier", "distinct"),
-        ("identifier", "all"),
-        ("punctuation", ","),
-        ("punctuation", "."),
-    }
-    if STAR_MACRO_RE.search(sql) or any(
-        token == ("punctuation", "*") and previous in before_star
-        for previous, token in zip(tokens, tokens[1:])
-    ):
+    # A star carries the column through under its new name, which no lexical
+    # edit can see.
+    if _projects_star(sql, tokens):
         return (
             "Automatic repair cannot prove the model's output columns when its "
             "projection contains `*`."

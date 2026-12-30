@@ -345,11 +345,27 @@ class ModelPatchPlanningTests(unittest.TestCase):
             "select *, user_id as buyer from orders",
             "select distinct *, user_id as buyer from orders",
             "select user_id as buyer, o.* from orders o",
+            "select distinct on (user_id) *, user_id as buyer from orders",
+            "select distinct on (user_id) * from orders order by user_id",
+            "select user_id as buyer, * from orders",
+            "select to_jsonb(o.*) as j, user_id as buyer from orders o",
             "select {{ dbt_utils.star(from=ref('orders')) }}, user_id as buyer from orders",
+            "{% set cols = dbt_utils.star(from=ref('orders')) %}"
+            "select {{ cols }}, user_id as buyer from orders",
+            "select {% for c in adapter.get_columns_in_relation(ref('orders')) %}"
+            "{{ c.name }}, {% endfor %} user_id as buyer from orders",
         )
         allowed = (
             "select count(*) as n, user_id as buyer from orders group by user_id",
             "select user_id * 2 as buyer from orders",
+            "select user_id as buyer, total * 100 from orders",
+            "select 100 * total as cents, user_id as buyer from orders",
+            "select user_id as buyer, 1.5 * total as t, -1 * total as u from orders",
+            "select user_id as buyer, {{ var('rate') }} * total as t from orders",
+            "select user_id as buyer, greatest(0, 2 * total) as t from orders",
+            "select user_id as buyer, array[1, 2 * n] as a from orders",
+            "select user_id as buyer, interval '1 day' * n as d from orders",
+            "select user_id as buyer, '*' as s from orders -- , * from",
         )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -480,12 +480,12 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
 
     <div class="stats">
       <div class="stat"><b>43</b><span>public repositories, 1,694 models</span></div>
-      <div class="stat"><b class="hold">96 of 839</b><span>models with at least one repair, outside test and example folders</span></div>
+      <div class="stat"><b class="hold">97 of 839</b><span>models with at least one repair, outside test and example folders</span></div>
       <div class="stat"><b class="hold">21</b><span>of the 43 projects got no repair at all</span></div>
-      <div class="stat"><b class="ok">0</b><span>wrong in the 1,304 repairs that a separate SQL parser could compare</span></div>
+      <div class="stat"><b class="ok">0</b><span>wrong in the 1,312 repairs that a separate SQL parser could compare</span></div>
     </div>
 
-    <p class="reach-note">With test and example folders included, 316 of the 1,694 models got at least one repair (19%). The main reason for a refusal is a join, a CTE or a set operation, in 983 of the models it left alone. That includes the staging model that dbt recommends, which starts with a CTE. On most projects RippleProof gives you the list of what a rename touches and a few of the repairs. The rest is yours to write.</p>
+    <p class="reach-note">With test and example folders included, 317 of the 1,694 models got at least one repair (19%). The main reason for a refusal is a join, a CTE or a set operation, in 983 of the models it left alone. That includes the staging model that dbt recommends, which starts with a CTE. On most projects RippleProof gives you the list of what a rename touches and a few of the repairs. The rest is yours to write.</p>
 
     <h3 class="reach-h">What the hackathon version got wrong</h3>
     <p class="reach-note">The same measurement flagged 14 of 1,332 compared repairs in the version submitted in August 2026. Read by hand, 11 of them would have broken the model or renamed an output, and 3 were right. The final version refuses all 14, with tests for each kind.</p>

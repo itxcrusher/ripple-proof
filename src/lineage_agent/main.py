@@ -673,7 +673,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _known_error_message(exc: BaseException) -> str | None:
     """Find an expected domain/runtime error inside async ExceptionGroups."""
-    if isinstance(exc, (RuntimeError, ValueError)):
+    if isinstance(exc, (RuntimeError, ValueError, FileExistsError)):
         return str(exc)
     if isinstance(exc, BaseExceptionGroup):
         for nested in exc.exceptions:

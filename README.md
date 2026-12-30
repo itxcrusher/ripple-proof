@@ -16,14 +16,14 @@ On real projects it leaves most of the repairs to you. In December 2026 it was m
 
 | Models that read another model or a source | Models | With at least one repair |
 | --- | --- | --- |
-| Outside test and example folders | 839 | 96 (11%) |
+| Outside test and example folders | 839 | 97 (12%) |
 | Outside those folders, reading a raw table | 88 | 17 (19%) |
 | In test and example folders | 855 | 220 (26%) |
-| All | 1,694 | 316 (19%) |
+| All | 1,694 | 317 (19%) |
 
-Counted by column, it repaired 1,304 of 12,507 (10%), and 344 of 8,493 (4%) outside test and example folders. In 21 of the 43 projects it repaired nothing.
+Counted by column, it repaired 1,312 of 12,507 (10%), and 352 of 8,493 (4%) outside test and example folders. That count leaves out 243 models that a separate SQL parser, SQLGlot, could not read as one SELECT. RippleProof refused all but five of them. In 21 of the 43 projects it repaired nothing.
 
-No wrong repair was found. A separate SQL parser, SQLGlot, made the same rename in those 1,304 and agreed every time. RippleProof also wrote 37 repairs in five models that SQLGlot could not read. Those were read by hand and are right.
+No wrong repair was found. SQLGlot made the same rename in those 1,312 and agreed every time. The 37 repairs in the five models it could not read were read by hand and are right.
 
 The main reason for a refusal is a join, a CTE or a set operation, in 983 models. That includes the staging model that dbt recommends, which starts with a CTE. On most projects RippleProof gives you the list of what a rename touches and a few of the repairs. The rest is yours to write.
 
@@ -41,7 +41,7 @@ python scripts/measure_reach.py measure
 
 ## Correction, December 2026
 
-The version submitted to the hackathon said that it refuses what it cannot prove. The same measurement flagged 14 of its 1,332 compared repairs. Read by hand, 11 would have broken the model or renamed an output, and 3 were right. They are listed in [`evaluation/reach/hackathon-version.csv`](evaluation/reach/hackathon-version.csv).
+The version submitted to the hackathon said that it refuses what it cannot prove. The same measurement flagged 14 of its 1,332 compared repairs. Read by hand, 11 would have broken the model or renamed an output, and 3 were right. Another 134 repairs could not be compared. The flagged ones are listed in [`evaluation/reach/hackathon-version.csv`](evaluation/reach/hackathon-version.csv).
 
 | The old name was also | For example | What it wrote |
 | --- | --- | --- |

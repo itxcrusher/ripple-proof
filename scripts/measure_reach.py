@@ -11,9 +11,10 @@ compared with an independent rewrite of the same model made by SQLGlot's parser.
 
 `select` starts a new sample. To repeat the published one, run the other three.
 `select` and `fetch` need the GitHub CLI, signed in. `measure` needs `sqlglot`.
-`hackathon-version.csv` lists what `measure` flagged in the models that SQLGlot can
-read when it ran on the source at tag `v1.0.0-hackathon`, with a reading of each
-case by hand.
+The `hackathon-*.csv` files come from the same `measure` on the source at tag
+`v1.0.0-hackathon`. `hackathon-totals.csv` holds its counts. `hackathon-version.csv`
+lists every repair it flagged, in models that read a model or a source and that
+SQLGlot can read, with a reading of each case by hand.
 
 The model files stay in the cache folder (REACH_CACHE, default .reach-cache)
 because they belong to their authors: only names and counts are published.
@@ -53,7 +54,7 @@ NOT_COLUMNS = {"null", "case", "true", "false", "current_date", "current_timesta
 REPOSITORY_FIELDS = ("repository", "stars", "commit", "models")
 MODEL_FIELDS = (
     "repository", "path", "reads_model", "reads_source", "test_folder",
-    "columns", "repaired", "wrong", "not_compared", "main_refusal",
+    "read_by_sqlglot", "columns", "repaired", "wrong", "not_compared", "main_refusal",
 )
 # First match wins. The key is a fragment of the planner's own reason.
 REFUSALS = (
@@ -292,7 +293,7 @@ def measure_model(row: dict[str, str]) -> dict:
     result = {
         "repository": row["repository"], "path": row["path"],
         "test_folder": int(bool(TEST_FOLDER.search(row["path"].rpartition("/")[0]))),
-        "columns": 0, "repaired": 0, "wrong": 0, "not_compared": 0,
+        "read_by_sqlglot": 0, "columns": 0, "repaired": 0, "wrong": 0, "not_compared": 0,
     }
     if not source.exists():
         return {**result, "main_refusal": "file not available"}
@@ -313,6 +314,7 @@ def measure_model(row: dict[str, str]) -> dict:
     else:
         names = {column.name.casefold() for column in tree.find_all(exp.Column)}
     names = {name for name in names if name.strip("*") and not name.startswith("jinja_")}
+    result["read_by_sqlglot"] = int(tree is not None)
     result["columns"] = len(names) if tree else 0
 
     refusals: collections.Counter[str] = collections.Counter()
@@ -390,6 +392,7 @@ def totals(rows: list[dict[str, str]]) -> dict[str, dict[str, int]]:
             "repositories_repaired": len(
                 {r["repository"] for r in group if int(r["repaired"]) > 0}
             ),
+            "unread": sum(r["read_by_sqlglot"] == "0" for r in group),
             "columns": sum(int(r["columns"]) for r in group),
             "repairs": sum(int(r["repaired"]) for r in group),
             "wrong": sum(int(r["wrong"]) for r in group),

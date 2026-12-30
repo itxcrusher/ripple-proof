@@ -60,7 +60,8 @@ def check_configuration() -> ReadinessCheck:
         return ReadinessCheck(
             "DataHub configuration",
             "failed",
-            "DATAHUB_GMS_TOKEN is missing. Run datahub init, then copy only the token into .env.",
+            "DATAHUB_GMS_TOKEN is missing. Run datahub init, then set only the token in the "
+            "environment, or in .env when you run from a clone.",
         )
     locality = "local quickstart" if is_loopback_datahub_url(endpoint) else "remote endpoint"
     return ReadinessCheck(

@@ -11,8 +11,9 @@ compared with an independent rewrite of the same model made by SQLGlot's parser.
 
 `select` starts a new sample. To repeat the published one, run the other three.
 `select` and `fetch` need the GitHub CLI, signed in. `measure` needs `sqlglot`.
-`hackathon-version.csv` lists what `measure` flagged when it ran on the source at
-tag `v1.0.0-hackathon`, with a reading of each case by hand.
+`hackathon-version.csv` lists what `measure` flagged in the models that SQLGlot can
+read when it ran on the source at tag `v1.0.0-hackathon`, with a reading of each
+case by hand.
 
 The model files stay in the cache folder (REACH_CACHE, default .reach-cache)
 because they belong to their authors: only names and counts are published.
@@ -65,6 +66,9 @@ REFUSALS = (
     ("inside a Jinja", "column named inside Jinja"),
     ("other than a column", "name used for something else"),
     ("already in use", "new name already in use"),
+    ("dialects read differently", "text that dialects read differently"),
+    ("belongs to the model's", "relation used as a value or field"),
+    ("could not be read", "unreadable SQL"),
     ("single unambiguous identifier", "output needs a hand-written alias"),
 )
 
@@ -225,6 +229,15 @@ def correct_rewrite(tree, column: str, dialect: str) -> str:
     return tree.sql(dialect=dialect, comments=False).casefold()
 
 
+def output_name(item) -> str:
+    """The name lineage reports, also where a macro after a column looks like its alias."""
+    from sqlglot import exp
+
+    if item.alias.startswith("jinja_") and isinstance(item.this, exp.Column):
+        return item.this.name
+    return item.alias_or_name
+
+
 def named_in_macro(sql: str, column: str) -> bool:
     """A macro argument that still holds the old name after the rename."""
     word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(column)}(?![A-Za-z0-9_])", re.I)
@@ -232,6 +245,32 @@ def named_in_macro(sql: str, column: str) -> bool:
         word.search(code) and not re.search(r"\b(config|source|ref)\s*\(", code)
         for code in JINJA_CODE.findall(sql)
     )
+
+
+def loses_its_name(sql: str, proposed: str, column: str) -> bool:
+    """A select item that was only the column and has no alias after the rename.
+
+    SQLGlot reads a macro after a column as its alias, and it cannot read some
+    models at all. This looks at the text alone, so it covers both.
+    """
+    before_macro = re.compile(rf"(?<![\w$]){re.escape(column)}\"?[ \t]*\{{\{{", re.I)
+    if before_macro.search(sql):
+        return True
+    alone = re.compile(rf",?\s*(?:[\w\"]+\.)*\"?{NEW_NAME}\"?\s*,?")
+    depth = 0
+    previous = ""
+    for line in proposed.splitlines():
+        text = re.sub(r"--.*|\{%.*?%\}", "", line).strip()
+        if depth == 0 and re.match(r"from\b", text, re.I):
+            break
+        starts_item = text.startswith(",") or previous.endswith(",") or (
+            re.fullmatch(r"select(\s+distinct)?", previous, re.I) is not None
+        )
+        if depth == 0 and starts_item and alone.fullmatch(text):
+            return True
+        depth = max(0, depth + text.count("(") - text.count(")"))
+        previous = text or previous
+    return False
 
 
 def measure_model(row: dict[str, str]) -> dict:
@@ -242,9 +281,13 @@ def measure_model(row: dict[str, str]) -> dict:
     from lineage_agent import bundling
 
     logging.disable(logging.CRITICAL)
-    if not hasattr(bundling._sql_structure_tokens, "cache_info"):
-        # The planner reads the same model once per column. Reading it once is enough.
-        bundling._sql_structure_tokens = functools.lru_cache(4)(bundling._sql_structure_tokens)
+    # The planner reads the same model once per column. Reading it once is enough.
+    reader = (
+        "_positioned_tokens" if hasattr(bundling, "_positioned_tokens")
+        else "_sql_structure_tokens"
+    )
+    if not hasattr(getattr(bundling, reader), "cache_info"):
+        setattr(bundling, reader, functools.lru_cache(4)(getattr(bundling, reader)))
     source = cached(row["repository"], row["path"])
     result = {
         "repository": row["repository"], "path": row["path"],
@@ -260,7 +303,8 @@ def measure_model(row: dict[str, str]) -> dict:
 
     tree, dialect = parse(sql)
     if tree is None:
-        # No tree to read columns from, so try every name in the file.
+        # No tree to read columns from, so try every name in the file. They are not
+        # all columns, so they stay out of the count of columns tried.
         try:
             tokens = bundling._sql_structure_tokens(sql)
         except ValueError:
@@ -269,7 +313,7 @@ def measure_model(row: dict[str, str]) -> dict:
     else:
         names = {column.name.casefold() for column in tree.find_all(exp.Column)}
     names = {name for name in names if name.strip("*") and not name.startswith("jinja_")}
-    result["columns"] = len(names)
+    result["columns"] = len(names) if tree else 0
 
     refusals: collections.Counter[str] = collections.Counter()
     with tempfile.TemporaryDirectory() as directory:
@@ -278,7 +322,7 @@ def measure_model(row: dict[str, str]) -> dict:
         model.write_text(sql, encoding="utf-8", newline="")
         for name in sorted(names):
             derived = [
-                item.alias_or_name for item in (tree.expressions if tree else ())
+                output_name(item) for item in (tree.expressions if tree else ())
                 if any(c.name.casefold() == name for c in item.find_all(exp.Column))
             ]
             asset = {
@@ -297,17 +341,22 @@ def measure_model(row: dict[str, str]) -> dict:
                 refusals[next((label for key, label in REFUSALS if key in reason), reason)] += 1
                 continue
             result["repaired"] += 1
+            proposed = patches[0].proposed_sql
+            same = True
             if tree is None:
                 result["not_compared"] += 1
-                continue
-            try:
-                proposed = parse_one(without_jinja(patches[0].proposed_sql), read=dialect)
-                same = proposed.sql(dialect=dialect, comments=False).casefold() == (
-                    correct_rewrite(tree, name, dialect)
-                )
-            except Exception:  # noqa: BLE001 - a repair that no longer parses is wrong
-                same = False
-            if not same or named_in_macro(sql, name):
+            else:
+                try:
+                    same = parse_one(without_jinja(proposed), read=dialect).sql(
+                        dialect=dialect, comments=False
+                    ).casefold() == correct_rewrite(tree, name, dialect)
+                except Exception:  # noqa: BLE001 - a repair that no longer parses is wrong
+                    same = False
+            if (
+                not same
+                or named_in_macro(sql, name)
+                or loses_its_name(sql, proposed, name)
+            ):
                 result["wrong"] += 1
                 print(f"  wrong: {row['repository']} {row['path']} {name}", flush=True)
     if refusals:
@@ -330,6 +379,7 @@ def totals(rows: list[dict[str, str]]) -> dict[str, dict[str, int]]:
     raw = [r for r in reading if r["reads_source"] == "1"]
     groups = {
         "all": reading,
+        "outside_tests": [r for r in reading if r["test_folder"] == "0"],
         "raw": raw,
         "raw_outside_tests": [r for r in raw if r["test_folder"] == "0"],
     }
@@ -337,6 +387,9 @@ def totals(rows: list[dict[str, str]]) -> dict[str, dict[str, int]]:
         name: {
             "models": len(group),
             "models_repaired": sum(int(r["repaired"]) > 0 for r in group),
+            "repositories_repaired": len(
+                {r["repository"] for r in group if int(r["repaired"]) > 0}
+            ),
             "columns": sum(int(r["columns"]) for r in group),
             "repairs": sum(int(r["repaired"]) for r in group),
             "wrong": sum(int(r["wrong"]) for r in group),

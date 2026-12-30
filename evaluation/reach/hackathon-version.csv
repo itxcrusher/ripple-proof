@@ -1,14 +1,15 @@
 repository,path,column,old_name_also_used_as,read_by_hand
 lightdash/lightdash,examples/full-jaffle-shop-demo/dbt/models/product_events.sql,event_properties,macro argument,wrong
 lightdash/lightdash,examples/full-jaffle-shop-demo/dbt/models/fanouts_examples/fanouts_sales_targets.sql,quarter_start_date,macro argument,wrong
-SQLMesh/sqlmesh,tests/fixtures/dbt/sushi_test/packages/customers/models/customers.sql,customer_id,variable name in Jinja,harmless
+SQLMesh/sqlmesh,tests/fixtures/dbt/sushi_test/packages/customers/models/customers.sql,customer_id,variable name in Jinja,right
 AltimateAI/vscode-dbt-power-user,test-fixtures/dbt-core-sample-duckdb/models/02-stg/t_stg_go_1k.sql,date,cast type,wrong
 AltimateAI/vscode-dbt-power-user,test-fixtures/dbt-core-sample-duckdb/models/02-stg/t_stg_go_daily_sales.sql,date,cast type,wrong
 tuva-health/tuva-core,models/claims_preprocessing/encounters/intermediate/emergency_department/emergency_department__generate_encounter_id.sql,encounter_id,macro argument,wrong
 tuva-health/tuva-core,models/claims_preprocessing/encounters/intermediate/emergency_department/emergency_department__generate_encounter_id.sql,patient_data_source_id,macro argument,wrong
 liam-machine/erd-studio,test/fixtures/real-world-imports/dbt-synthea-omop/models/omop/visit_occurrence.sql,visit_class,macro argument,wrong
 exmergo/dex,evals/metadata/fixtures/intended_repairs/tasks/late_arrivals/overbroad/models/marts/shipments_loaded.sql,shipped_on,name of another output,wrong
+exmergo/dex,evals/metadata/fixtures/gated_fees/project/models/marts/fct_orders.sql,gross_amount,column before a macro that adds columns,right
 konosp/dbt-airflow-docker-compose,dbt/models/daily/daily_orders.sql,dt,name of another output,wrong
 data-mie/dbt-profiler,integration_tests/models/test_data_struct.sql,numeric_not_nullable,struct field name,wrong
 data-mie/dbt-profiler,integration_tests/models/test_data_struct.sql,numeric_nullable,struct field name,wrong
-re-data/dbt-re-data,models/metrics/for_anomalies/re_data_last_metrics.sql,time_window_end,macro name,harmless
+re-data/dbt-re-data,models/metrics/for_anomalies/re_data_last_metrics.sql,time_window_end,macro name,right

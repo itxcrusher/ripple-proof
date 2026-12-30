@@ -12,15 +12,18 @@ This is a finished portfolio project, built for a hackathon in July and August 2
 
 ## How far it reaches on real projects
 
-It repairs about one real model in five. In December 2026 it was measured on 43 public dbt projects: every public GitHub repository, forks aside, with one of five dbt-related topics, at least 80 stars and at least 10 models. For each model that reads another model or a source, RippleProof was asked to rename every column the model uses, one at a time.
+On real projects it leaves most of the repairs to you. In December 2026 it was measured on 43 public dbt projects: every public GitHub repository, forks aside, with one of five dbt-related topics, at least 80 stars and at least 10 models. For each model that reads another model or a source, RippleProof was asked to rename every column the model uses, one at a time.
 
-| | Models | With at least one repair |
+| Models that read another model or a source | Models | With at least one repair |
 | --- | --- | --- |
-| Models that read another model or a source | 1,694 | 317 (19%) |
-| Models that read a raw table | 336 | 122 (36%) |
-| The same, outside test and example folders | 88 | 17 (19%) |
+| Outside test and example folders | 839 | 96 (11%) |
+| Outside those folders, reading a raw table | 88 | 17 (19%) |
+| In test and example folders | 855 | 220 (26%) |
+| All | 1,694 | 316 (19%) |
 
-It wrote 1,338 repairs. A separate SQL parser, SQLGlot, made the same rename in 1,301 of them and agreed every time. It could not read the other 37, in five models, and those were read by hand.
+Counted by column, it repaired 1,304 of 12,507 (10%), and 344 of 8,493 (4%) outside test and example folders. In 21 of the 43 projects it repaired nothing.
+
+No wrong repair was found. A separate SQL parser, SQLGlot, made the same rename in those 1,304 and agreed every time. RippleProof also wrote 37 repairs in five models that SQLGlot could not read. Those were read by hand and are right.
 
 The main reason for a refusal is a join, a CTE or a set operation, in 983 models. That includes the staging model that dbt recommends, which starts with a CTE. On most projects RippleProof gives you the list of what a rename touches and a few of the repairs. The rest is yours to write.
 
@@ -32,11 +35,13 @@ python scripts/measure_reach.py fetch
 python scripts/measure_reach.py measure
 ```
 
-**Limits of the measurement.** It covers the SQL repair, not the lineage: the planner was told which outputs use the column, where a live run would ask DataHub. The repaired models were compared as SQL and not built. Repositories with a dbt topic are not a random sample of dbt projects.
+**Limits of the measurement.** It covers the SQL repair, not the lineage: the planner was told which outputs use the column, where a live run would ask DataHub. It used the default mode, which keeps the output names of a repaired model. The repairs were compared as SQL and not built. Repositories with a dbt topic are not a random sample of dbt projects.
+
+**A use it cannot see.** A macro can name a column in its own file. RippleProof reads the model and not the macros it calls, so it does not notice that use.
 
 ## Correction, December 2026
 
-The version submitted to the hackathon said that it refuses what it cannot prove. The same measurement flagged 13 of its 1,338 compared repairs. Read by hand, 11 would have broken the model or renamed an output, and 2 were harmless. They are listed in [`evaluation/reach/hackathon-version.csv`](evaluation/reach/hackathon-version.csv).
+The version submitted to the hackathon said that it refuses what it cannot prove. The same measurement flagged 14 of its 1,332 compared repairs. Read by hand, 11 would have broken the model or renamed an output, and 3 were right. They are listed in [`evaluation/reach/hackathon-version.csv`](evaluation/reach/hackathon-version.csv).
 
 | The old name was also | For example | What it wrote |
 | --- | --- | --- |
@@ -45,7 +50,7 @@ The version submitted to the hackathon said that it refuses what it cannot prove
 | The name of another output | `cast(loaded_at as date) as shipped_on` | the output was renamed too |
 | A field name beside `select *` | `select *, struct(amount as amount)` | the field was renamed too |
 
-The final version refuses all 13. It accepts a name only where a column can stand, and refuses the model otherwise.
+The final version refuses all 14. It accepts a name only where a column can stand, and refuses the model otherwise.
 
 ## What it repairs and what it refuses
 
@@ -93,14 +98,18 @@ You need Python 3.11, a running DataHub with column-level lineage for the table,
 ```bash
 python -m pip install "ripple-proof[live] @ git+https://github.com/itxcrusher/ripple-proof@v1.0.0"
 
+export DATAHUB_GMS_URL="http://localhost:8080"
+export DATAHUB_GMS_TOKEN="your DataHub token"
+
 ripple-proof doctor
 ripple-proof plan \
   --asset-urn "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.orders,PROD)" \
   --instruction "rename user_id to customer_id" \
-  --target-repo ../your-dbt-project
+  --target-repo ../your-dbt-project \
+  --bundle-dir ../ripple-proof-review
 ```
 
-`plan` changes nothing in your repositories. [`docs/operating.md`](docs/operating.md) has the setup, the validation options, pull-request delivery and the DataHub decision record.
+`plan` writes the migration, the repaired models, their diffs and a report to a new folder, `../ripple-proof-review`. It changes nothing in your repositories. [`docs/operating.md`](docs/operating.md) has the setup, the validation options, pull-request delivery and the DataHub decision record.
 
 ## What went upstream
 

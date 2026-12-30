@@ -359,7 +359,7 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
       </div>
       <div class="guard">
         <div class="kicker">It re-reads the graph before it acts</div>
-        <p>Metadata goes stale between planning and delivery, and a cache will happily serve an edge that no longer exists. Before any change, RippleProof re-reads DataHub and independently bypasses the lineage cache, then compares. In a controlled test the cached interface returned a removed edge while the uncached read did not, and the campaign refused rather than execute yesterday's plan. <b>The option to read past that cache went upstream and is <a href="https://github.com/acryldata/mcp-server-datahub/pull/190" target="_blank" rel="noopener">merged into DataHub's MCP server</a>.</b></p>
+        <p>Metadata goes stale between planning and delivery, and a cache will happily serve an edge that no longer exists. Before it pushes a branch or writes a decision to DataHub, RippleProof re-reads the graph and independently bypasses the lineage cache, then compares. In a controlled test the cached interface returned a removed edge while the uncached read did not, and the campaign refused rather than execute yesterday's plan. <b>The option to read past that cache went upstream and is <a href="https://github.com/acryldata/mcp-server-datahub/pull/190" target="_blank" rel="noopener">merged into DataHub's MCP server</a>.</b></p>
       </div>
     </div>
   </div>
@@ -377,7 +377,7 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
         <div class="num">1</div>
         <div>
           <h3>You describe the change</h3>
-          <p>Run <code>ripple-proof plan</code> with the dataset and the rename you want. Plain language is fine.</p>
+          <p>Run <code>ripple-proof plan</code> with the dataset and the rename you want. Write it as <code>rename user_id to customer_id</code>.</p>
         </div>
       </div>
       <div class="step">
@@ -398,14 +398,14 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
         <div class="num">4</div>
         <div>
           <h3>It writes the repairs and builds them</h3>
-          <p>Generated dbt SQL and contract updates. With <code>--validate-dbt</code> every affected project is built in an isolated copy, and with <code>--validate-postgres</code> the migration is applied and rolled back in a throwaway database. Your source database is never touched.</p>
+          <p>Generated dbt SQL and contract updates. With <code>--validate-dbt</code> every affected project is built in an isolated DuckDB copy, from its own seeds, and with <code>--validate-postgres</code> the migration is applied and rolled back in a throwaway database. Your source database is never touched.</p>
         </div>
       </div>
       <div class="step">
         <div class="num">5</div>
         <div>
           <h3>You review pull requests in your own repositories<span class="human">you merge</span></h3>
-          <p>It opens review-only pull requests with passing checks and auto-merge disabled, then records the decision back into DataHub. Merging is always yours.</p>
+          <p>It opens review-only pull requests with auto-merge off, then records the decision back into DataHub. Merging is always yours.</p>
         </div>
       </div>
     </div>
@@ -456,7 +456,7 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
     <div class="corpus">
       <div>
         <div class="kicker">Adversarial regression corpus</div>
-        <p>Those five, plus nine more, run as a deterministic corpus on every change. It is a regression suite over cases we authored, not an industry benchmark, and eight of the fourteen exist purely to check that RippleProof still says no.</p>
+        <p>The first three, plus eleven more cases, run as a regression suite on every change. We wrote the cases ourselves, so it is not an industry benchmark. Eight of the fourteen only check that RippleProof still says no.</p>
       </div>
       <div class="stats">
         <div class="stat"><b class="ok">14/14</b><span>cases behave as declared</span></div>
@@ -474,21 +474,21 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
   <div class="wrap">
     <div class="head">
       <div class="kicker">How far it reaches</div>
-      <h2>It repairs about one real model in five.</h2>
+      <h2>On real projects, most repairs stay yours.</h2>
       <p>In December 2026 RippleProof was measured on 43 public dbt projects: every public GitHub repository, forks aside, with one of five dbt-related topics, at least 80 stars and at least 10 models. For each model that reads another model or a source, it was asked to rename every column the model uses, one at a time.</p>
     </div>
 
     <div class="stats">
       <div class="stat"><b>43</b><span>public repositories, 1,694 models</span></div>
-      <div class="stat"><b class="hold">317</b><span>models with at least one repair, 19%</span></div>
-      <div class="stat"><b class="hold">17 of 88</b><span>models that read a raw table, outside test and example folders</span></div>
-      <div class="stat"><b class="ok">0</b><span>wrong in the 1,301 repairs that a separate SQL parser could compare</span></div>
+      <div class="stat"><b class="hold">96 of 839</b><span>models with at least one repair, outside test and example folders</span></div>
+      <div class="stat"><b class="hold">21</b><span>of the 43 projects got no repair at all</span></div>
+      <div class="stat"><b class="ok">0</b><span>wrong in the 1,304 repairs that a separate SQL parser could compare</span></div>
     </div>
 
-    <p class="reach-note">The main reason for a refusal is a join, a CTE or a set operation, in 983 of the models it left alone. That includes the staging model that dbt recommends, which starts with a CTE. On most projects RippleProof gives you the list of what a rename touches and a few of the repairs. The rest is yours to write.</p>
+    <p class="reach-note">With test and example folders included, 316 of the 1,694 models got at least one repair (19%). The main reason for a refusal is a join, a CTE or a set operation, in 983 of the models it left alone. That includes the staging model that dbt recommends, which starts with a CTE. On most projects RippleProof gives you the list of what a rename touches and a few of the repairs. The rest is yours to write.</p>
 
     <h3 class="reach-h">What the hackathon version got wrong</h3>
-    <p class="reach-note">The same measurement flagged 13 of 1,338 compared repairs in the version submitted in August 2026. Read by hand, 11 of them would have broken the model or renamed an output, and 2 were harmless. The final version refuses all 13, with tests for each kind.</p>
+    <p class="reach-note">The same measurement flagged 14 of 1,332 compared repairs in the version submitted in August 2026. Read by hand, 11 of them would have broken the model or renamed an output, and 3 were right. The final version refuses all 14, with tests for each kind.</p>
     <div class="trap-table" role="table" aria-label="Three kinds of wrong repair in the hackathon version and what the final version does">
       <div class="trap-head" role="row">
         <span role="columnheader">The old name is also</span>
@@ -523,7 +523,7 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
     <div class="head">
       <div class="kicker">Get started</div>
       <h2>A few seconds, or your own warehouse.</h2>
-      <p>The demo on the left needs no install, no account, no credentials, no Docker and no network call. It checks the evidence of a captured run on your machine.</p>
+      <p>The demo needs no install, no account, no credentials, no Docker and no network call. It checks the evidence of a captured run on your machine.</p>
     </div>
     <div class="get">
       <div class="pane">
@@ -536,15 +536,18 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
         <p class="foot">Eleven independent checks re-derived from the recorded evidence, with no third-party packages.</p>
       </div>
       <div class="pane">
-        <div class="pane-h"><b>Run it against your own warehouse</b><em>python 3.11</em><button class="copy" type="button" data-copy="pip install &quot;ripple-proof[live] @ git+https://github.com/itxcrusher/ripple-proof@v1.0.0&quot;&#10;ripple-proof doctor&#10;ripple-proof plan --asset-urn &quot;urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.orders,PROD)&quot; --instruction &quot;rename user_id to customer_id&quot; --target-repo ../your-dbt-project">Copy</button></div>
+        <div class="pane-h"><b>Run it against your own warehouse</b><em>python 3.11</em><button class="copy" type="button" data-copy="pip install &quot;ripple-proof[live] @ git+https://github.com/itxcrusher/ripple-proof@v1.0.0&quot;&#10;export DATAHUB_GMS_URL=&quot;http://localhost:8080&quot;&#10;export DATAHUB_GMS_TOKEN=&quot;your DataHub token&quot;&#10;ripple-proof doctor&#10;ripple-proof plan --asset-urn &quot;urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.orders,PROD)&quot; --instruction &quot;rename user_id to customer_id&quot; --target-repo ../your-dbt-project --bundle-dir ../ripple-proof-review">Copy</button></div>
 <pre><span class="p">$</span> pip install \
     "ripple-proof[live] @ git+https://github.com/itxcrusher/ripple-proof@v1.0.0"
+<span class="p">$</span> export DATAHUB_GMS_URL="http://localhost:8080"
+<span class="p">$</span> export DATAHUB_GMS_TOKEN="your DataHub token"
 <span class="p">$</span> ripple-proof doctor          <span class="c"># checks Docker, DataHub, MCP</span>
 <span class="p">$</span> ripple-proof plan \
     <span class="o">--asset-urn</span> "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.orders,PROD)" \
     <span class="o">--instruction</span> "rename user_id to customer_id" \
-    <span class="o">--target-repo</span> ../your-dbt-project</pre>
-        <p class="foot">It needs a running DataHub with column-level lineage. Setup, validation and pull-request delivery are in the <a href="https://github.com/itxcrusher/ripple-proof/blob/main/docs/operating.md" target="_blank" rel="noopener">manual</a>.</p>
+    <span class="o">--target-repo</span> ../your-dbt-project \
+    <span class="o">--bundle-dir</span> ../ripple-proof-review</pre>
+        <p class="foot">It needs a running DataHub with column-level lineage. The repairs land in a new folder, <code>../ripple-proof-review</code>, and your project stays as it is. Setup, validation and pull-request delivery are in the <a href="https://github.com/itxcrusher/ripple-proof/blob/main/docs/operating.md" target="_blank" rel="noopener">manual</a>.</p>
       </div>
     </div>
   </div>
@@ -558,7 +561,7 @@ footer .sep{margin-left:auto;display:flex;gap:22px}
       <div class="stats">
         <div class="stat"><b>5</b><span>downstream assets found</span></div>
         <div class="stat"><b>8</b><span>files written, 4 repositories</span></div>
-        <div class="stat"><b>3</b><span>times it refused</span></div>
+        <div class="stat"><b>2</b><span>cases left to a person</span></div>
         <div class="stat"><b>4</b><span>pull requests opened</span></div>
       </div>
       <div class="cta cta-tight">

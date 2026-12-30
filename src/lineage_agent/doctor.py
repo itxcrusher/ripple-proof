@@ -189,13 +189,16 @@ async def check_datahub_mcp(endpoint: str, asset_urn: str) -> ReadinessCheck:
                             "failed",
                             f"Server started but required tools are missing: {', '.join(missing)}.",
                         )
+                    # Read upstream, never downstream. DataHub keeps a lineage answer
+                    # for 10 minutes, and this check runs before demo_setup, so a
+                    # downstream read would give the next plan an empty answer.
                     result = await asyncio.wait_for(
                         session.call_tool(
                             "get_lineage",
                             {
                                 "urn": asset_urn,
                                 "column": "user_id",
-                                "upstream": False,
+                                "upstream": True,
                                 "max_hops": 2,
                                 "max_results": 50,
                             },

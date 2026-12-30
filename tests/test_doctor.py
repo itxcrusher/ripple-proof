@@ -1,12 +1,15 @@
+import asyncio
 import os
 import subprocess
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from lineage_agent.doctor import (
     ReadinessCheck,
     _mcp_environment,
     check_configuration,
+    check_datahub_mcp,
     check_docker,
     check_local_datahub,
     render_results,
@@ -75,6 +78,36 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(environment["DATAHUB_GMS_TOKEN"], "datahub-token")
         self.assertNotIn("OPENAI_API_KEY", environment)
         self.assertNotIn("ELEVENLABS_API_KEY", environment)
+
+    def test_mcp_check_does_not_ask_for_the_downstream_lineage_a_plan_reads(self):
+        """DataHub keeps a lineage answer for 10 minutes. The doctor runs before the
+        demo graph exists, so a downstream read here would hand `plan` an empty one."""
+        session = MagicMock()
+        session.initialize = AsyncMock()
+        session.list_tools = AsyncMock(
+            return_value=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(name=name)
+                    for name in ("get_lineage", "get_entities", "list_schema_fields")
+                ]
+            )
+        )
+        session.call_tool = AsyncMock()
+        stdio, client = MagicMock(), MagicMock()
+        stdio.return_value.__aenter__.return_value = (None, None)
+        client.return_value.__aenter__.return_value = session
+
+        with (
+            patch("lineage_agent.doctor.stdio_client", stdio),
+            patch("lineage_agent.doctor.ClientSession", client),
+            patch("lineage_agent.doctor._tool_json", return_value={}),
+        ):
+            result = asyncio.run(check_datahub_mcp("http://localhost:8080", "urn:x"))
+
+        self.assertEqual(result.status, "passed", result.detail)
+        reads = [call.args for call in session.call_tool.await_args_list]
+        self.assertEqual([name for name, _ in reads], ["get_lineage"])
+        self.assertTrue(reads[0][1]["upstream"])
 
     def test_renderer_separates_pass_skip_and_failure(self):
         output = render_results(

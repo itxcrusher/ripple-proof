@@ -408,6 +408,10 @@ class ModelPatchPlanningTests(unittest.TestCase):
             ("day", "select day as d, created_at + interval '1' day as n from orders"),
             ("day", "select day as d, date_diff(day, a, b) as n from orders"),
             ("amount", "select struct(amount as amount) as pair from orders"),
+            ("amount", "select struct(amount, tax) as pair from orders"),
+            ("days", "select days as d, make_interval(days := 3) as n from orders"),
+            ("date", "select date::date, total from orders"),
+            ("date", "select convert(date, created_at) as d, date as e from orders"),
             ("status", "select status as s from raw.status"),
             ("status", "select status as s from orders status"),
             ("status", "select status as s from orders as status"),
@@ -439,6 +443,9 @@ class ModelPatchPlanningTests(unittest.TestCase):
             "select array[user_id, 2] as pair from orders group by user_id having user_id > 1",
             "select count(distinct user_id) as buyers from orders order by user_id limit 5",
             "select count(*) filter (where user_id like 'a%') as n from orders",
+            "select distinct on (user_id) id, total from orders",
+            "select user_id notnull as known from orders",
+            "select make_interval(days => user_id) as wait from orders",
         )
         for sql in allowed:
             with self.subTest(sql=sql):
@@ -457,6 +464,85 @@ class ModelPatchPlanningTests(unittest.TestCase):
             )
             self.assertEqual(patches, ())
             self.assertIn("already in use", unresolved[0].reason)
+
+    def test_a_column_named_like_a_date_part_is_still_a_column(self):
+        for old, sql in (
+            ("date", "select date_trunc('month', date) as m from orders"),
+            ("time", "select date_trunc('hour', time) as h from orders"),
+            ("hour", "select date_trunc('day', hour) as d from orders"),
+            ("date", "select date_diff('day', date, now()) as age from orders"),
+        ):
+            for mode in ("preserve", "propagate"):
+                with self.subTest(sql=sql, mode=mode):
+                    patches, unresolved = self._plan_one(sql, old, "renamed", ["x"], mode)
+                    self.assertEqual(unresolved, ())
+                    self.assertIn("renamed)", patches[0].proposed_sql.replace(",", ")"))
+
+    def test_refuses_a_cast_type_in_propagate_mode_too(self):
+        for sql in (
+            "select\n    date::date,\n    total\nfrom orders\n",
+            "select date::date as date from orders",
+        ):
+            for mode in ("preserve", "propagate"):
+                with self.subTest(sql=sql, mode=mode):
+                    patches, _unresolved = self._plan_one(sql, "date", "day", ["date"], mode)
+                    self.assertEqual(patches, ())
+
+    def test_refuses_a_qualifier_that_is_not_the_relation(self):
+        for sql in (
+            "select payload.user_id as uid from orders where user_id is not null",
+            "select to_jsonb(o) as body, o.user_id as uid from orders o",
+        ):
+            with self.subTest(sql=sql):
+                patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["uid"])
+                self.assertEqual(patches, ())
+                self.assertIn("relation", unresolved[0].reason)
+        for sql in (
+            "select o.user_id as uid from orders o",
+            "select orders.user_id as uid from analytics.orders",
+            "select orders.user_id as uid from {{ ref('orders') }}",
+            "select o.user_id as uid from {{ source('raw', 'orders') }} as o",
+        ):
+            with self.subTest(sql=sql):
+                patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["uid"])
+                self.assertEqual(unresolved, ())
+
+    def test_refuses_text_that_dialects_read_differently(self):
+        for sql in (
+            "select replace(a, '\\'', '') as a, user_id as uid from orders",
+            "select user_id as uid from orders where key = \"user_id\"",
+            "select \"USER_ID\" as uid from orders",
+            "select user_id as uid from orders // the customer's rows",
+            "# the customer's rows\nselect user_id as uid from orders",
+        ):
+            with self.subTest(sql=sql):
+                patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["uid"])
+                self.assertEqual(patches, ())
+                self.assertEqual(len(unresolved), 1)
+
+    def test_an_accented_name_is_one_name(self):
+        patches, _unresolved = self._plan_one(
+            "select pr\u00e9nom as first, nom as last from orders", "nom", "label", ["last"]
+        )
+        self.assertIn("pr\u00e9nom as first, label as last", patches[0].proposed_sql)
+
+    def test_one_unreadable_model_does_not_stop_the_plan(self):
+        assets = [
+            {"urn": f"urn:{name}", "name": name, "type": "DATASET", "platform": "dbt",
+             "evidence": "column", "columns": ["uid"]}
+            for name in ("bad", "good")
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory) / "models"
+            models.mkdir()
+            (models / "bad.sql").write_text("select user_id, 'open from orders")
+            (models / "good.sql").write_text("select user_id as uid from orders")
+            patches, unresolved = plan_model_patches(
+                directory, assets, "user_id", "customer_id"
+            )
+        self.assertEqual([patch.asset_name for patch in patches], ["good"])
+        self.assertEqual([item.asset_name for item in unresolved], ["bad"])
+        self.assertIn("Unterminated", unresolved[0].reason)
 
     def test_refuses_a_column_named_inside_jinja(self):
         """Jinja is copied, never rewritten, so a macro argument would keep the
@@ -492,15 +578,76 @@ class ModelPatchPlanningTests(unittest.TestCase):
         self.assertEqual(patches, ())
         self.assertIn("inside a Jinja expression", unresolved[0].reason)
 
+    def test_accepts_a_model_that_already_exposes_the_new_name(self):
+        for mode in ("preserve", "propagate"):
+            patches, unresolved = self._plan_one(
+                "select user_id as customer_id, total from orders order by customer_id",
+                "user_id",
+                "customer_id",
+                ["customer_id"],
+                mode=mode,
+            )
+            self.assertEqual(unresolved, ())
+            self.assertIn("select customer_id as customer_id,", patches[0].proposed_sql)
+
+    def test_preserve_mode_only_aliases_a_select_item(self):
+        """A line that holds only the column can also sit in a CASE or a GROUP BY."""
+        for sql in (
+            "select\n    id\n    , user_id\n    , case\n        when guest then 0\n"
+            "        else\n            user_id\n      end as buyer_id\nfrom orders\n",
+            "select\n    count(*) as n, user_id from orders\ngroup by\n    user_id\n",
+            "select\n    user_id,\n    user_id\nfrom orders\n",
+        ):
+            for columns in (["user_id", "buyer_id"], ["n"]):
+                with self.subTest(sql=sql, columns=columns):
+                    patches, unresolved = self._plan_one(
+                        sql, "user_id", "customer_id", columns
+                    )
+                    self.assertEqual(patches, ())
+                    self.assertIn("aliased safely", unresolved[0].reason)
+
+    def test_preserve_mode_refuses_an_output_that_takes_the_column_s_name(self):
+        """PostgreSQL names an unaliased cast, subscript or CASE after its column."""
+        for item in (
+            "user_id::text",
+            "user_id[1]",
+            "(user_id)",
+            "case when guest then 0 else user_id end",
+            "user_id::double precision",
+        ):
+            with self.subTest(item=item):
+                patches, unresolved = self._plan_one(
+                    f"select {item}, total from orders", "user_id", "customer_id", ["total"]
+                )
+                self.assertEqual(patches, ())
+                self.assertIn("aliased safely", unresolved[0].reason)
+        for item in ("max(user_id)", "count(distinct user_id)",
+                     "row_number() over (order by user_id)", "user_id buyer"):
+            with self.subTest(item=item):
+                patches, unresolved = self._plan_one(
+                    f"select {item}, total from orders", "user_id", "customer_id", ["total"]
+                )
+                self.assertEqual(unresolved, ())
+
     def test_preserves_an_output_that_the_lineage_does_not_list(self):
         patches, unresolved = self._plan_one(
-            "select\n    user_id,\n    total\nfrom orders\n",
+            "{{ config(materialized='table') }}\nselect\n    user_id,\n    total\n"
+            "from orders\n",
             "user_id",
             "customer_id",
             ["total"],
         )
         self.assertEqual(unresolved, ())
         self.assertIn("customer_id as user_id,", patches[0].proposed_sql)
+        patches, unresolved = self._plan_one(
+            "{{ config(materialized='table') }}\nselect\n    user_id\n    , total\n"
+            "from orders\n",
+            "user_id",
+            "customer_id",
+            ["total"],
+        )
+        self.assertEqual(unresolved, ())
+        self.assertIn("customer_id as user_id\n", patches[0].proposed_sql)
 
     def test_propagate_mode_renames_an_alias_only_when_it_carries_the_column(self):
         patches, unresolved = self._plan_one(

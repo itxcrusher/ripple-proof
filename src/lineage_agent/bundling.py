@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,7 @@ from typing import Any
 DATASET_URN_RE = re.compile(
     r"^urn:li:dataset:\(urn:li:dataPlatform:([^,]+),(.+),([^)]+)\)$"
 )
-IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+IDENTIFIER_RE = re.compile(r"[^\W\d][\w$]*")
 NUMBER_RE = re.compile(r"[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 JINJA_CODE_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
 STAR_MACRO_RE = re.compile(
@@ -23,8 +23,13 @@ JINJA_CALL_RE = re.compile(r"\{\{-?\s*(config|ref|source)\s*\(")
 DATE_FUNCTION_RE = re.compile(r"date|time|trunc|last_day|next_day")
 DATE_PARTS = frozenset(
     "year quarter month week day hour minute second millisecond microsecond "
-    "isoyear isoweek weekday dayofweek dayofyear epoch date time".split()
+    "isoyear isoweek weekday dayofweek dayofyear epoch".split()
 )
+# A bare column inside these names a field of the result.
+FIELD_NAMING_FUNCTIONS = frozenset({"struct", "struct_pack"})
+# Strings and comments that SQL dialects end in different places.
+AMBIGUOUS_TEXT_RE = re.compile(r"\\['\"]|^[ \t]*#", re.MULTILINE)
+RELATION_CALL_RE = re.compile(r"\b(?:ref|source)\s*\(([^)]*)\)")
 # A word that can stand directly before, or directly after, a column reference.
 # A name in any other position is an alias, a type, a relation, or a date part.
 WORDS_BEFORE_A_COLUMN = frozenset(
@@ -34,7 +39,7 @@ WORDS_BEFORE_A_COLUMN = frozenset(
 WORDS_AFTER_A_COLUMN = frozenset(
     "from as where and or is not in like ilike rlike regexp between when then else "
     "end group order having qualify window limit offset fetch asc desc nulls ignore "
-    "respect rows range groups at for collate div mod".split()
+    "respect rows range groups at for collate div mod isnull notnull similar".split()
 )
 DOLLAR_QUOTE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 IGNORED_MODEL_DIRECTORIES = {"dbt_packages", "logs", "target", ".git"}
@@ -176,14 +181,27 @@ def replace_sql_identifier(sql: str, old: str, new: str) -> tuple[str, int]:
 
 
 def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
+    """Return the tokens of `_positioned_tokens` without their positions."""
+    return _positioned_tokens(sql)[0]
+
+
+def _positioned_tokens(
+    sql: str,
+) -> tuple[tuple[tuple[str, str], ...], tuple[int, ...]]:
     """Return executable identifiers, structural punctuation, and value markers.
+
+    The second tuple holds where each token starts.
 
     This intentionally is not a SQL parser. It supplies a conservative preflight
     that can reject relation-scoped shapes before the lexical rewriter is used.
     """
     tokens: list[tuple[str, str]] = []
-    index = 0
+    starts: list[int] = []
+    begin = index = 0
     while index < len(sql):
+        if len(starts) < len(tokens):
+            starts.append(begin)
+        begin = index
         if sql.startswith("--", index):
             end = sql.find("\n", index)
             index = len(sql) if end == -1 else end
@@ -239,7 +257,7 @@ def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
             tokens.append(("identifier", identifier_match.group(0).casefold()))
             index = identifier_match.end()
             continue
-        if sql[index : index + 2] in {"::", "=>"}:
+        if sql[index : index + 2] in {"::", "=>", ":=", "//"}:
             tokens.append(("punctuation", sql[index : index + 2]))
             index += 2
             continue
@@ -248,7 +266,9 @@ def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
         elif not sql[index].isspace() and sql[index] not in ";`":
             tokens.append(("operator", sql[index]))
         index += 1
-    return tuple(tokens)
+    if len(starts) < len(tokens):
+        starts.append(begin)
+    return tuple(tokens), tuple(starts)
 
 
 def _projects_star(sql: str, tokens: tuple[tuple[str, str], ...]) -> bool:
@@ -275,47 +295,68 @@ def _projects_star(sql: str, tokens: tuple[tuple[str, str], ...]) -> bool:
     )
 
 
-def _name_uses(tokens: tuple[tuple[str, str], ...], old: str) -> frozenset[str]:
-    """Report what the old name stands for in a single-relation SELECT.
+@dataclass
+class _NameUses:
+    """What the old name stands for in a single-relation SELECT."""
 
-    `output`: a select item that is only the column, so the model exposes it.
-    `alias`: the output name of an expression that reads the column.
-    `other`: anything not proven to be the column, such as a cast type, a date
-    part, a relation, or the output name of an unrelated expression.
-    """
+    # Where a select item is only the column, so the model exposes it.
+    outputs: list[int] = field(default_factory=list)
+    # The output name of an expression that reads the column.
+    alias: bool = False
+    # An expression with no output name, which can take the column's name.
+    unnamed: bool = False
+    # Not proven to be the column: a type, a date part, a relation, another output.
+    other: bool = False
+
+
+def _name_uses(sql: str, old: str) -> _NameUses:
+    tokens, starts = _positioned_tokens(sql)
     name = ("identifier", old.casefold())
+    uses = _NameUses()
+    if name not in tokens or ("identifier", "select") not in tokens:
+        return uses
+
+    first_item = tokens.index(("identifier", "select")) + 1
+    while tokens[first_item : first_item + 1] in {
+        (("identifier", "distinct"),), (("identifier", "all"),)
+    }:
+        first_item += 1
+    if tokens[first_item : first_item + 2] == (("identifier", "on"), ("punctuation", "(")):
+        first_item = _closing(tokens, first_item + 1) + 1
+
     openers: list[int] = []
-    uses: set[str] = set()
     projecting = True
     in_relation = False
-    item_start = 1
-    item_reads_column = False
+    item_start = first_item
+    reads_column = False
     aliases: list[bool] = []
 
     def close_item(end: int) -> None:
-        nonlocal item_start, item_reads_column
+        nonlocal item_start, reads_column
         for valid in aliases:
-            uses.add("alias" if valid and item_reads_column else "other")
+            if valid and reads_column:
+                uses.alias = True
+            else:
+                uses.other = True
         item = tokens[item_start:end]
-        if item and item[0][1] in {"distinct", "all"}:
-            item = item[1:]
-        if item_reads_column and (item == (name,) or (
-            len(item) == 3 and item[1] == ("punctuation", ".") and item[2] == name
-        )):
-            uses.add("output")
+        if reads_column and not aliases:
+            if _is_column(item, name):
+                uses.outputs.append(starts[end - 1])
+            elif not _has_own_name(item):
+                uses.unnamed = True
         aliases.clear()
         item_start = end + 1
-        item_reads_column = False
+        reads_column = False
 
     for index, token in enumerate(tokens):
-        kind, value = token
+        value = token[1]
         if value in {"(", "["}:
             openers.append(index)
         elif value in {")", "]"} and openers:
             openers.pop()
         elif not openers and projecting and token == ("punctuation", ","):
             close_item(index)
-        elif not openers and token == ("identifier", "from"):
+        elif not openers and projecting and token == ("identifier", "from"):
             close_item(index)
             projecting = False
             in_relation = True
@@ -329,58 +370,201 @@ def _name_uses(tokens: tuple[tuple[str, str], ...], old: str) -> frozenset[str]:
         while start >= 2 and tokens[start - 1] == ("punctuation", "."):
             start -= 2
         before = tokens[start - 1] if start else None
-        function = ""
-        if openers and openers[-1] and tokens[openers[-1] - 1][0] == "identifier":
-            function = tokens[openers[-1] - 1][1]
+        opener = openers[-1] if openers else None
+        function = tokens[opener - 1][1] if opener else ""
 
-        follows_expression = before is not None and (
-            before[0] in {"identifier", "operator"}
-            or before == ("punctuation", ",")
-            or before[1] in {"(", "*", "=>"}
-        )
-        if before is not None and before[0] == "identifier":
-            follows_expression = before[1] in WORDS_BEFORE_A_COLUMN
-        if before in {("operator", ":"), ("operator", "]")}:
-            follows_expression = False
+        if start == first_item:
+            follows = True
+        elif before is None:
+            follows = False
+        elif before[0] == "identifier":
+            follows = before[1] in WORDS_BEFORE_A_COLUMN
+        elif before[0] == "operator":
+            follows = before[1] not in {":", "]"}
+        else:
+            follows = before[1] in {",", "(", "*", "=>", ":="}
 
-        ends_expression = (
+        ends = (
             after is None
             or after[0] == "operator"
             or after[1] in {",", ")", "*", "::"}
             or (after[0] == "identifier" and after[1] in WORDS_AFTER_A_COLUMN)
         )
-        if after is not None and after[0] == "identifier" and not ends_expression:
+        item_ends = {("punctuation", ","), ("identifier", "from"), None}
+        if after is not None and after[0] == "identifier" and not ends:
             # `o.user_id buyer`: an output name written without `as`.
             following = tokens[index + 2] if index + 2 < len(tokens) else None
-            ends_expression = projecting and not openers and following in {
-                ("punctuation", ","),
-                ("identifier", "from"),
-                None,
-            }
+            ends = projecting and not openers and following in item_ends
 
-        is_date_part = start == index and (
-            (function == "extract" and after == ("identifier", "from"))
+        whole_argument = (
+            opener is not None
+            and before in {("punctuation", "("), ("punctuation", ",")}
+            and after in {("punctuation", ")"), ("punctuation", ",")}
+        )
+        names_something_else = (
+            in_relation
+            or before in {("punctuation", "::"), ("operator", ":")}
+            or (function in FIELD_NAMING_FUNCTIONS and whole_argument)
+            or (function in {"convert", "try_convert"} and before == ("punctuation", "("))
+            or (function == "extract" and after == ("identifier", "from"))
             or (
-                name[1].removesuffix("s") in DATE_PARTS
+                start == index
+                and whole_argument
+                and name[1].removesuffix("s") in DATE_PARTS
                 and DATE_FUNCTION_RE.search(function) is not None
-                and before is not None
-                and before[1] in {"(", ","}
-                and after is not None
-                and after[1] in {")", ","}
+                and not _starts_with_date_part(sql, starts, opener)
             )
         )
-        if in_relation or is_date_part:
-            uses.add("other")
-        elif follows_expression and ends_expression:
-            item_reads_column = True
-        elif projecting and not openers and start == index and not follows_expression:
-            aliases.append(after in {
-                ("punctuation", ","), ("identifier", "from"), None
-            })
+        if names_something_else:
+            uses.other = True
+        elif follows and ends:
+            # `distinct on (user_id)` comes before the first select item.
+            reads_column = reads_column or index >= first_item
+        elif projecting and not openers and start == index and not follows:
+            aliases.append(after in item_ends)
         else:
-            uses.add("other")
-    close_item(len(tokens))
-    return frozenset(uses)
+            uses.other = True
+    if projecting:
+        close_item(len(tokens))
+    return uses
+
+
+def _closing(tokens: tuple[tuple[str, str], ...], opener: int) -> int:
+    depth = 0
+    for index in range(opener, len(tokens)):
+        depth += (tokens[index][1] in {"(", "["}) - (tokens[index][1] in {")", "]"})
+        if depth == 0:
+            return index
+    return len(tokens)
+
+
+def _is_column(item: tuple[tuple[str, str], ...], name: tuple[str, str]) -> bool:
+    """Report `user_id` or `orders.user_id`, with nothing around it."""
+    return item[-1:] == (name,) and all(
+        token == ("punctuation", ".") for token in item[-2::-2]
+    )
+
+
+def _has_own_name(item: tuple[tuple[str, str], ...]) -> bool:
+    """Report a select item whose output name cannot come from the column.
+
+    PostgreSQL names an unaliased cast, subscript, or CASE after the column in
+    it. An alias, or a function call around everything, rules that out.
+    """
+    depth = 0
+    for token in item:
+        depth += (token[1] in {"(", "["}) - (token[1] in {")", "]"})
+        if depth == 0 and token == ("identifier", "as"):
+            return True
+    if item[0][0] == "identifier" and item[1:2] == (("punctuation", "("),):
+        rest = item[_closing(item, 1) + 1 :]
+        while rest and rest[0][1] in {"over", "filter"} and rest[1:2] == (
+            ("punctuation", "("),
+        ):
+            rest = rest[_closing(rest, 1) + 1 :]
+        if not rest:
+            return True
+    # `user_id buyer`: two names in a row, the second one an output name.
+    return (
+        len(item) >= 2
+        and item[-1][0] == "identifier"
+        and item[-1][1] not in WORDS_AFTER_A_COLUMN
+        and (item[-2][0] == "identifier" or item[-2][1] in {")", "]"})
+        and item[-2][1] not in WORDS_BEFORE_A_COLUMN
+        and ("punctuation", "::") not in item
+    )
+
+
+def _starts_with_date_part(sql: str, starts: tuple[int, ...], opener: int) -> bool:
+    """Report `date_trunc('month', ...`, which leaves no unquoted date part."""
+    match = re.match(r"\(\s*'(\w+)'", sql[starts[opener] :])
+    return bool(match) and match.group(1).casefold().removesuffix("s") in DATE_PARTS
+
+
+def _relation_names(sql: str, tokens: tuple[tuple[str, str], ...]) -> frozenset[str]:
+    """Names that can qualify a column: the relation, its parts, and its alias."""
+    names: set[str] = set()
+    for code in JINJA_CODE_RE.findall(sql):
+        for arguments in RELATION_CALL_RE.findall(code):
+            quoted = re.findall(r"['\"]([^'\"]+)['\"]", arguments)
+            names.update(part.casefold() for part in quoted)
+    depth = 0
+    in_relation = False
+    for index, token in enumerate(tokens):
+        depth += (token[1] in {"(", "["}) - (token[1] in {")", "]"})
+        if depth == 0 and token == ("identifier", "from"):
+            in_relation = True
+        elif depth == 0 and in_relation and _starts_clause(tokens, index):
+            break
+        elif in_relation and depth == 0 and token[0] == "identifier":
+            names.add(token[1])
+    return frozenset(names)
+
+
+def _uses_relation_oddly(sql: str, tokens: tuple[tuple[str, str], ...], old: str) -> bool:
+    """Report a qualifier that is not the relation, or a relation used as a value.
+
+    `payload.user_id` can be a field of a column, and `to_jsonb(orders)` carries
+    every column under its own name.
+    """
+    names = _relation_names(sql, tokens)
+    padded = (*tokens, None)
+    openers = 0
+    for index, token in enumerate(tokens):
+        openers += (token[1] in {"(", "["}) - (token[1] in {")", "]"})
+        if token[0] != "identifier":
+            continue
+        qualified = index >= 2 and tokens[index - 1] == ("punctuation", ".")
+        if token[1] == old.casefold() and qualified and tokens[index - 2][1] not in names:
+            return True
+        if (
+            token[1] in names
+            and token[1] != old.casefold()
+            and openers > 0
+            and tokens[index - 1] in {("punctuation", "("), ("punctuation", ",")}
+            and padded[index + 1] in {("punctuation", ")"), ("punctuation", ",")}
+        ):
+            return True
+    return False
+
+
+def _reads_differently(sql: str, tokens: tuple[tuple[str, str], ...], old: str) -> bool:
+    """Report text whose meaning depends on the SQL dialect.
+
+    A backslash before a quote, `//` and `#` end strings or start comments in
+    some dialects. `"user_id"` is a column in PostgreSQL and a string in
+    BigQuery, so it is trusted only when no unquoted use contradicts it.
+    """
+    if AMBIGUOUS_TEXT_RE.search(sql) or ("punctuation", "//") in tokens:
+        return True
+    quoted: set[bool] = set()
+    for token, start in zip(tokens, _positioned_tokens(sql)[1]):
+        if token != ("identifier", old.casefold()):
+            continue
+        quoted.add(sql[start] == '"')
+        if sql[start] == '"' and sql[start + 1 : start + 1 + len(old)] != old:
+            return True
+    return len(quoted) > 1
+
+
+def _takes_new_name(tokens: tuple[tuple[str, str], ...], old: str, new: str) -> bool:
+    """Report a new name already in use, except in `old as new`.
+
+    There the output already has the new name and holds the renamed column.
+    """
+    old_name, new_name = ("identifier", old.casefold()), ("identifier", new.casefold())
+    if old_name == new_name or new_name not in tokens:
+        return False
+    named = [
+        index for index, token in enumerate(tokens)
+        if token == new_name and tokens[index - 1] == ("identifier", "as")
+    ]
+    if len(named) != 1 or tokens[named[0] - 2] != old_name:
+        return True
+    start = named[0] - 2
+    while tokens[start - 1] == ("punctuation", "."):
+        start -= 2
+    return tokens[start - 1] not in {("identifier", "select"), ("punctuation", ",")}
 
 
 def _starts_clause(tokens: tuple[tuple[str, str], ...], index: int) -> bool:
@@ -417,7 +601,7 @@ def _named_in_jinja(sql: str, old: str, downstream_mode: str) -> bool:
     stays correct in preserve mode and goes stale in propagate mode.
     """
     name = re.compile(
-        rf"(?<![A-Za-z0-9_$]){re.escape(old)}(?![A-Za-z0-9_$])", re.IGNORECASE
+        rf"(?<![\w$]){re.escape(old)}(?![\w$])", re.IGNORECASE
     )
     output_name = re.compile(rf"(['\"]){re.escape(old)}\1", re.IGNORECASE)
     for code in JINJA_CODE_RE.findall(sql):
@@ -552,12 +736,22 @@ def _unsupported_automatic_repair(
             f"Automatic repair found `{old}` inside a Jinja expression, which it "
             "copies and does not rewrite."
         )
-    if new.casefold() != old_folded and new.casefold() in identifiers:
+    if _reads_differently(sql, tokens, old):
+        return (
+            "Automatic repair found a string, a comment, or a quoted name that SQL "
+            "dialects read differently."
+        )
+    if _uses_relation_oddly(sql, tokens, old):
+        return (
+            f"Automatic repair cannot prove that `{old}` belongs to the model's "
+            "relation, or that the relation is not used as a whole."
+        )
+    if _takes_new_name(tokens, old, new):
         return (
             f"Automatic repair found `{new}` already in use in the model, so the "
             "renamed column could be confused with it."
         )
-    if "other" in _name_uses(tokens, old):
+    if _name_uses(sql, old).other:
         return (
             f"Automatic repair found `{old}` used as something other than a column, "
             "such as a type, a date part, a relation, or the name of an unrelated "
@@ -571,63 +765,37 @@ def _preserve_simple_output_alias(
     proposed: str,
     old: str,
     new: str,
+    position: int,
 ) -> tuple[str, int]:
-    """Preserve one unambiguous, line-oriented SELECT output alias.
+    """Keep the output name of the select item at `position`.
 
-    Complex projection expressions are deliberately rejected by returning zero;
-    callers then retain the asset for manual review instead of guessing.
+    The item must stand alone on its line. Anything else is deliberately
+    rejected by returning zero, and the caller keeps the asset for manual review.
     """
-    original_lines = original.splitlines(keepends=True)
-    proposed_lines = proposed.splitlines(keepends=True)
+    line_number = original.count("\n", 0, position)
+    original_line = original.split("\n")[line_number]
+    proposed_lines = proposed.split("\n")
     old_pattern = re.escape(old)
-    projection_re = re.compile(
-        rf"^(?P<indent>[ \t]*)"
-        rf"(?P<qualifier>(?:[A-Za-z_][A-Za-z0-9_$]*|\"[^\"]+\")[ \t]*\.[ \t]*)?"
+    match = re.fullmatch(
+        rf"(?P<indent>[ \t]*)"
+        rf"(?P<qualifier>(?:(?:[^\W\d][\w$]*|\"[^\"]+\")[ \t]*\.[ \t]*)*)"
         rf"(?P<column>{old_pattern}|\"{old_pattern}\")"
         rf"(?P<comma>[ \t]*,?)"
-        rf"(?P<trailing>[ \t]*(?:--.*)?)$",
+        rf"(?P<trailing>[ \t]*(?:--.*)?)",
+        original_line.rstrip("\r"),
         re.IGNORECASE,
     )
-    in_projection = False
-    matches: list[tuple[int, re.Match[str], str]] = []
-
-    depth = 0
-    for index, line in enumerate(original_lines):
-        body = line.rstrip("\r\n")
-        newline = line[len(body) :]
-        stripped = body.strip()
-        if not in_projection:
-            if re.fullmatch(r"select", stripped, re.IGNORECASE):
-                in_projection = True
-            continue
-        if depth == 0 and re.match(r"^from\b", stripped, re.IGNORECASE):
-            break
-        # Only a line at paren depth zero is an output column. A bare column
-        # nested inside a multi-line function call is an argument, and
-        # rewriting it as `fn(new as old, ...)` is invalid SQL that also
-        # renames the real output column.
-        match = projection_re.fullmatch(body) if depth == 0 else None
-        if match:
-            matches.append((index, match, newline))
-        depth = max(0, depth + body.count("(") - body.count(")"))
-
-    if len(matches) != 1:
+    if not match:
         return proposed, 0
-
-    index, match, newline = matches[0]
-    qualifier, _qualifier_replacements = replace_sql_identifier(
-        match.group("qualifier") or "",
-        old,
-        new,
-    )
     quoted = match.group("column").startswith('"')
     new_reference = f'"{new}"' if quoted else new
     preserved_alias = f'"{old}"' if quoted else old
-    proposed_lines[index] = (
-        f"{match.group('indent')}{qualifier}{new_reference} as {preserved_alias}"
-        f"{match.group('comma')}{match.group('trailing')}{newline}"
+    newline = "\r" if original_line.endswith("\r") else ""
+    proposed_lines[line_number] = (
+        f"{match.group('indent')}{match.group('qualifier')}{new_reference} "
+        f"as {preserved_alias}{match.group('comma')}{match.group('trailing')}{newline}"
     )
-    return "".join(proposed_lines), 1
+    return "\n".join(proposed_lines), 1
 
 
 def _dataset_name(asset: dict[str, Any]) -> str:
@@ -661,6 +829,49 @@ def _diff(relative_path: Path, original: str, proposed: str) -> str:
             tofile=f"b/{relative}",
         )
     )
+
+
+def _repair_model(
+    original: str,
+    old: str,
+    new: str,
+    downstream_mode: str,
+    derived_columns: set[str],
+) -> tuple[str, int, int] | str:
+    """Return the new SQL with its two counts, or the reason for a refusal."""
+    unsupported_reason = _unsupported_automatic_repair(original, old, new, downstream_mode)
+    if unsupported_reason:
+        return unsupported_reason
+    proposed, replacements = replace_sql_identifier(original, old, new)
+    if replacements == 0:
+        return f"The model contains no executable `{old}` identifier."
+
+    preserved = 0
+    if downstream_mode == "preserve":
+        # The SQL decides too: lineage can miss an output that the model exposes.
+        uses = _name_uses(original, old)
+        if (
+            uses.outputs or uses.alias or uses.unnamed or old.casefold() in derived_columns
+        ):
+            if len(uses.outputs) == 1 and not uses.alias and not uses.unnamed:
+                proposed, preserved = _preserve_simple_output_alias(
+                    original, proposed, old, new, uses.outputs[0]
+                )
+            if preserved == 0:
+                return (
+                    "The downstream output uses the renamed column, but its SELECT "
+                    "projection is not a single unambiguous identifier that can be "
+                    "aliased safely."
+                )
+
+    _unchanged, remaining = replace_sql_identifier(proposed, old, new)
+    if remaining != preserved:
+        return (
+            f"The finished patch did not pass its own check: {remaining} executable "
+            f"old identifier(s) remain, but {preserved} preserved output alias(es) "
+            "were expected."
+        )
+    return proposed, replacements, preserved
 
 
 def plan_model_patches(
@@ -743,69 +954,21 @@ def plan_model_patches(
             continue
 
         source_path = candidates[0]
-        original = source_path.read_text(encoding="utf-8")
-        unsupported_reason = _unsupported_automatic_repair(
-            original, old_column, new_column, downstream_mode
-        )
-        if unsupported_reason:
-            unresolved.append(
-                UnresolvedAsset(asset_urn, asset_name, unsupported_reason)
+        try:
+            original = source_path.read_text(encoding="utf-8")
+            repair = _repair_model(
+                original,
+                old_column,
+                new_column,
+                downstream_mode,
+                {str(column).casefold() for column in (asset.get("columns") or ())},
             )
+        except ValueError as error:
+            repair = f"The model's SQL could not be read: {error}."
+        if isinstance(repair, str):
+            unresolved.append(UnresolvedAsset(asset_urn, asset_name, repair))
             continue
-        proposed, replacement_count = replace_sql_identifier(
-            original,
-            old_column,
-            new_column,
-        )
-        if replacement_count == 0:
-            unresolved.append(
-                UnresolvedAsset(
-                    asset_urn,
-                    asset_name,
-                    f"The model contains no executable `{old_column}` identifier.",
-                )
-            )
-            continue
-
-        derived_columns = {
-            str(column).casefold() for column in (asset.get("columns") or ())
-        }
-        # The SQL decides too: lineage can miss an output that the model exposes.
-        uses = _name_uses(_sql_structure_tokens(original), old_column)
-        preserved_aliases = 0
-        if downstream_mode == "preserve" and (
-            old_column.casefold() in derived_columns or uses
-        ):
-            if "alias" not in uses:
-                proposed, preserved_aliases = _preserve_simple_output_alias(
-                    original,
-                    proposed,
-                    old_column,
-                    new_column,
-                )
-            if preserved_aliases == 0:
-                unresolved.append(
-                    UnresolvedAsset(
-                        asset_urn,
-                        asset_name,
-                        "The downstream output uses the renamed column, but its SELECT "
-                        "projection is not a single unambiguous identifier that can be "
-                        "aliased safely.",
-                    )
-                )
-                continue
-
-        _unchanged, remaining_old_identifiers = replace_sql_identifier(
-            proposed,
-            old_column,
-            new_column,
-        )
-        if remaining_old_identifiers != preserved_aliases:
-            raise RuntimeError(
-                f"Patch validation failed for {source_path}: "
-                f"{remaining_old_identifiers} executable old identifier(s) remain, "
-                f"but {preserved_aliases} preserved output alias(es) were expected"
-            )
+        proposed, replacement_count, preserved_aliases = repair
 
         relative_path = source_path.relative_to(root)
         patches.append(
@@ -816,7 +979,7 @@ def plan_model_patches(
                 relative_path=relative_path,
                 replacement_count=replacement_count,
                 preserved_output_aliases=preserved_aliases,
-                remaining_executable_old_identifiers=remaining_old_identifiers,
+                remaining_executable_old_identifiers=preserved_aliases,
                 original_sql=original,
                 proposed_sql=proposed,
                 unified_diff=_diff(relative_path, original, proposed),

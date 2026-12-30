@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ripple-proof"
-version = "0.1.0"
+version = "1.0.0"
 description = "Lineage-aware PostgreSQL column renames and downstream dbt repair campaigns with DataHub MCP."
 readme = "README.md"
 requires-python = ">=3.11"

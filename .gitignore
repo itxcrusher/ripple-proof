@@ -30,3 +30,6 @@ data/
 Thumbs.db
 .idea/
 .vscode/
+
+# downloaded by scripts/measure_reach.py
+.reach-cache/

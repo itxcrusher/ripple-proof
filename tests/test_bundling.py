@@ -381,6 +381,149 @@ class ModelPatchPlanningTests(unittest.TestCase):
                     if not expected:
                         self.assertIn("`*`", unresolved[0].reason)
 
+    def _plan_one(self, sql, old, new, columns, mode="preserve"):
+        asset = {
+            "urn": "urn:orders_daily",
+            "name": "orders_daily",
+            "type": "DATASET",
+            "platform": "dbt",
+            "evidence": "column",
+            "columns": columns,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._project(root, sql)
+            return plan_model_patches(root, [asset], old, new, downstream_mode=mode)
+
+    def test_refuses_a_name_that_is_also_something_other_than_a_column(self):
+        """Found on public dbt projects: `date::date` became
+        `order_date::order_date`, and `cast(x as date) as shipped_on` lost the
+        output name that preserve mode promises to keep."""
+        refused = (
+            ("date", "select date::date as day from orders"),
+            ("date", "select cast(date as date) as day from orders"),
+            ("date", "select date as day, date '2026-01-01' as start from orders"),
+            ("date", "select date as day, date(created_at) as made from orders"),
+            ("month", "select month as m, extract(month from created_at) as n from orders"),
+            ("day", "select day as d, created_at + interval '1' day as n from orders"),
+            ("day", "select day as d, date_diff(day, a, b) as n from orders"),
+            ("amount", "select struct(amount as amount) as pair from orders"),
+            ("status", "select status as s from raw.status"),
+            ("status", "select status as s from orders status"),
+            ("status", "select status as s from orders as status"),
+            ("status", "select status.code as s, status as t from orders"),
+            ("days", "select days as d, make_interval(days => 3) as n from orders"),
+            ("shipped_on", "select cast(loaded_at as date) as shipped_on, "
+                           "loaded_at - shipped_on as wait from orders"),
+            ("shipped_on", "select max(loaded_at) shipped_on, "
+                           "min(shipped_on) as first from orders"),
+            ("shipped_on", "select case when a then b end shipped_on, "
+                           "min(shipped_on) as first from orders"),
+        )
+        for old, sql in refused:
+            with self.subTest(sql=sql):
+                patches, unresolved = self._plan_one(sql, old, "renamed", ["d"])
+                self.assertEqual(patches, ())
+                self.assertIn("something other than a column", unresolved[0].reason)
+
+    def test_still_patches_a_column_in_every_position_a_column_can_take(self):
+        allowed = (
+            "select user_id::text as buyer from orders",
+            "select cast(user_id as text) as buyer from orders",
+            "select o.user_id buyer from orders o where o.user_id is not null",
+            "select case user_id when 1 then user_id else -user_id end as buyer from orders",
+            "select substring(user_id from 2) as buyer from orders",
+            "select extract(year from user_id) as buyer from orders",
+            "select a || user_id as buyer from orders where user_id in (1, 2) and user_id > 0",
+            "select sum(n) over (partition by user_id order by user_id desc) as t from orders",
+            "select array[user_id, 2] as pair from orders group by user_id having user_id > 1",
+            "select count(distinct user_id) as buyers from orders order by user_id limit 5",
+            "select count(*) filter (where user_id like 'a%') as n from orders",
+        )
+        for sql in allowed:
+            with self.subTest(sql=sql):
+                patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["x"])
+                self.assertEqual(unresolved, ())
+                self.assertNotIn("user_id", patches[0].proposed_sql)
+
+    def test_refuses_a_rename_to_a_name_the_model_already_uses(self):
+        for mode in ("preserve", "propagate"):
+            patches, unresolved = self._plan_one(
+                "select user_id as buyer, payer as customer_id from orders",
+                "user_id",
+                "customer_id",
+                ["buyer"],
+                mode=mode,
+            )
+            self.assertEqual(patches, ())
+            self.assertIn("already in use", unresolved[0].reason)
+
+    def test_refuses_a_column_named_inside_jinja(self):
+        """Jinja is copied, never rewritten, so a macro argument would keep the
+        old name while the SQL around it changed."""
+        refused = (
+            "select {{ json_get('user_id', 'plan') }} as plan, user_id as buyer from orders",
+            'select {{ truncate("user_id", 50) }} as short, user_id as buyer from orders',
+            "select {{ dbt_utils.generate_surrogate_key(['user_id', 'day']) }} as k, "
+            "user_id as buyer from orders",
+            "{% set keys = ['user_id'] %}select user_id as buyer from orders",
+            "{{ config(pre_hook=\"delete from log where user_id is null\") }}"
+            "select user_id as buyer from orders",
+        )
+        for sql in refused:
+            with self.subTest(sql=sql):
+                patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["buyer"])
+                self.assertEqual(patches, ())
+                self.assertIn("inside a Jinja expression", unresolved[0].reason)
+
+    def test_jinja_that_only_names_the_model_or_its_output_does_not_block(self):
+        config = "{{ config(materialized='incremental', unique_key=['user_id']) }}\n"
+        body = "select\n    user_id\nfrom {{ ref('user_id') }} {# user_id #}\n"
+        patches, unresolved = self._plan_one(
+            config + body, "user_id", "customer_id", ["user_id"]
+        )
+        self.assertEqual(unresolved, ())
+        self.assertIn("customer_id as user_id", patches[0].proposed_sql)
+        # The output keeps its name in preserve mode, so the key stays right. In
+        # propagate mode the output is renamed and the key would be stale.
+        patches, unresolved = self._plan_one(
+            config + body, "user_id", "customer_id", ["user_id"], mode="propagate"
+        )
+        self.assertEqual(patches, ())
+        self.assertIn("inside a Jinja expression", unresolved[0].reason)
+
+    def test_preserves_an_output_that_the_lineage_does_not_list(self):
+        patches, unresolved = self._plan_one(
+            "select\n    user_id,\n    total\nfrom orders\n",
+            "user_id",
+            "customer_id",
+            ["total"],
+        )
+        self.assertEqual(unresolved, ())
+        self.assertIn("customer_id as user_id,", patches[0].proposed_sql)
+
+    def test_propagate_mode_renames_an_alias_only_when_it_carries_the_column(self):
+        patches, unresolved = self._plan_one(
+            "select coalesce(user_id, 0) as user_id from orders",
+            "user_id",
+            "customer_id",
+            ["user_id"],
+            mode="propagate",
+        )
+        self.assertEqual(unresolved, ())
+        self.assertIn(
+            "coalesce(customer_id, 0) as customer_id", patches[0].proposed_sql
+        )
+        patches, unresolved = self._plan_one(
+            "select cast(loaded_at as date) as user_id, max(user_id) as m from orders",
+            "user_id",
+            "customer_id",
+            ["m"],
+            mode="propagate",
+        )
+        self.assertEqual(patches, ())
+        self.assertIn("something other than a column", unresolved[0].reason)
+
     def test_refuses_sql_that_is_not_a_single_select(self):
         # A dbt model should be a SELECT. UPDATE/INSERT/DELETE/MERGE bodies
         # carry their own relation scoping that lexical rewriting cannot prove.

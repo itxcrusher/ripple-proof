@@ -330,6 +330,41 @@ class ModelPatchPlanningTests(unittest.TestCase):
             if patches:
                 self.assertEqual(patches[0].preserved_output_aliases, 0)
 
+    def test_refuses_a_star_projection_beside_the_renamed_column(self):
+        """`*` passes the renamed column through, so patching the named use alone
+        would silently drop the model's old output column."""
+        asset = {
+            "urn": "urn:orders_daily",
+            "name": "orders_daily",
+            "type": "DATASET",
+            "platform": "dbt",
+            "evidence": "column",
+            "columns": ["buyer"],
+        }
+        refused = (
+            "select *, user_id as buyer from orders",
+            "select distinct *, user_id as buyer from orders",
+            "select user_id as buyer, o.* from orders o",
+            "select {{ dbt_utils.star(from=ref('orders')) }}, user_id as buyer from orders",
+        )
+        allowed = (
+            "select count(*) as n, user_id as buyer from orders group by user_id",
+            "select user_id * 2 as buyer from orders",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "models" / "orders_daily.sql"
+            model.parent.mkdir()
+            for sql, expected in [(s, 0) for s in refused] + [(s, 1) for s in allowed]:
+                with self.subTest(sql=sql):
+                    model.write_text(sql, encoding="utf-8")
+                    patches, unresolved = plan_model_patches(
+                        root, [asset], "user_id", "customer_id"
+                    )
+                    self.assertEqual(len(patches), expected)
+                    if not expected:
+                        self.assertIn("`*`", unresolved[0].reason)
+
     def test_refuses_sql_that_is_not_a_single_select(self):
         # A dbt model should be a SELECT. UPDATE/INSERT/DELETE/MERGE bodies
         # carry their own relation scoping that lexical rewriting cannot prove.

@@ -14,6 +14,7 @@ DATASET_URN_RE = re.compile(
     r"^urn:li:dataset:\(urn:li:dataPlatform:([^,]+),(.+),([^)]+)\)$"
 )
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+STAR_MACRO_RE = re.compile(r"\{\{[^}]*\bstar\s*\(")
 DOLLAR_QUOTE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 IGNORED_MODEL_DIRECTORIES = {"dbt_packages", "logs", "target", ".git"}
 
@@ -207,7 +208,7 @@ def _sql_structure_tokens(sql: str) -> tuple[tuple[str, str], ...]:
             tokens.append(("identifier", identifier_match.group(0).casefold()))
             index = identifier_match.end()
             continue
-        if sql[index] in ".,()":
+        if sql[index] in ".,()*":
             tokens.append(("punctuation", sql[index]))
         index += 1
     return tuple(tokens)
@@ -265,6 +266,24 @@ def _unsupported_automatic_repair(sql: str, old: str) -> str | None:
         return (
             "Automatic repair cannot prove column ownership across nested or "
             "multi-query SQL."
+        )
+
+    # `*` as a projection, not `count(*)` or a multiplication. It carries the
+    # column through under its new name, which no lexical edit can see.
+    before_star = {
+        ("identifier", "select"),
+        ("identifier", "distinct"),
+        ("identifier", "all"),
+        ("punctuation", ","),
+        ("punctuation", "."),
+    }
+    if STAR_MACRO_RE.search(sql) or any(
+        token == ("punctuation", "*") and previous in before_star
+        for previous, token in zip(tokens, tokens[1:])
+    ):
+        return (
+            "Automatic repair cannot prove the model's output columns when its "
+            "projection contains `*`."
         )
 
     qualifiers: set[str] = set()

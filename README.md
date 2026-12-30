@@ -173,7 +173,7 @@ If the readiness check fails:
 
 - **Docker engine:** open Docker Desktop, wait until it reports that the engine is running, run `docker version`, then retry `ripple-proof doctor`.
 - **Local DataHub:** run `datahub docker check`. If the stack is missing, run `datahub docker quickstart`; wait for it to become healthy, then retry the doctor.
-- **`UnicodeDecodeError` from `datahub docker quickstart` on Windows:** an earlier quickstart saved its settings without UTF-8 mode. Run `Remove-Item Env:PYTHONUTF8`, run the quickstart again, then set `$env:PYTHONUTF8 = '1'` back.
+- **`UnicodeDecodeError` from `datahub docker quickstart` on Windows:** an earlier quickstart saved its settings without UTF-8 mode. That file needs UTF-8 mode off every time: run `Remove-Item Env:PYTHONUTF8`, run the quickstart, then set `$env:PYTHONUTF8 = '1'` back.
 - **Token or MCP read:** run `datahub init --username datahub --password datahub --token-duration one_month --force`, copy the new token from `~/.datahubenv` into `.env`, and retry. The doctor prints the failed boundary and a recovery action without printing the token.
 
 Install the isolated validation dependencies when you want RippleProof to run the proposed repositories against DuckDB:

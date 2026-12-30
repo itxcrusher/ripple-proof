@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lineage_agent.bundling import plan_model_patches, replace_sql_identifier
 from lineage_agent.campaign import (
@@ -349,6 +350,7 @@ class ModelPatchPlanningTests(unittest.TestCase):
             "select distinct on (user_id) * from orders order by user_id",
             "select user_id as buyer, * from orders",
             "select to_jsonb(o.*) as j, user_id as buyer from orders o",
+            "select object_construct(*) as j, user_id as buyer from orders",
             "select {{ dbt_utils.star(from=ref('orders')) }}, user_id as buyer from orders",
             "{% set cols = dbt_utils.star(from=ref('orders')) %}"
             "select {{ cols }}, user_id as buyer from orders",
@@ -412,6 +414,9 @@ class ModelPatchPlanningTests(unittest.TestCase):
             ("days", "select days as d, make_interval(days := 3) as n from orders"),
             ("date", "select date::date, total from orders"),
             ("date", "select convert(date, created_at) as d, date as e from orders"),
+            ("date", "select cast(days as array<date>) as d, date as e from orders"),
+            ("date", "select cast(days as map<string, date>) as d, date as e from orders"),
+            ("user_id", "select {user_id: id} as pair, user_id as uid from orders"),
             ("status", "select status as s from raw.status"),
             ("status", "select status as s from orders status"),
             ("status", "select status as s from orders as status"),
@@ -492,6 +497,9 @@ class ModelPatchPlanningTests(unittest.TestCase):
         for sql in (
             "select payload.user_id as uid from orders where user_id is not null",
             "select to_jsonb(o) as body, o.user_id as uid from orders o",
+            "select o as body, o.user_id as uid from orders o",
+            "select o::text as body, o.user_id as uid from orders o",
+            "select json_agg(o order by o.total) as body, max(o.user_id) as uid from orders o",
         ):
             with self.subTest(sql=sql):
                 patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["uid"])
@@ -502,6 +510,8 @@ class ModelPatchPlanningTests(unittest.TestCase):
             "select orders.user_id as uid from analytics.orders",
             "select orders.user_id as uid from {{ ref('orders') }}",
             "select o.user_id as uid from {{ source('raw', 'orders') }} as o",
+            "select 'web' as channel, 1 as one, o.user_id as uid from orders as o",
+            "select count(*) as orders, max(user_id) as uid from orders",
         ):
             with self.subTest(sql=sql):
                 patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["uid"])
@@ -510,15 +520,58 @@ class ModelPatchPlanningTests(unittest.TestCase):
     def test_refuses_text_that_dialects_read_differently(self):
         for sql in (
             "select replace(a, '\\'', '') as a, user_id as uid from orders",
+            "select replace(a, '\\'', '\\'') as a, user_id as uid from orders",
             "select user_id as uid from orders where key = \"user_id\"",
             "select \"USER_ID\" as uid from orders",
             "select user_id as uid from orders // the customer's rows",
             "# the customer's rows\nselect user_id as uid from orders",
+            "# the customer's rows, by the shop's day\nselect user_id as uid from orders",
+            "select\n    id, # the customer's key\n    user_id as uid,\n"
+            "    total # the buyer's total\nfrom orders where user_id > 0",
         ):
             with self.subTest(sql=sql):
                 patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["uid"])
                 self.assertEqual(patches, ())
                 self.assertEqual(len(unresolved), 1)
+
+    def test_a_hash_inside_a_comment_or_an_operator_is_no_comment(self):
+        for sql in (
+            "{#\n    Orders, one row each.\n#}\nselect user_id as uid from orders",
+            "/*\n# Orders\n*/\nselect user_id as uid from orders",
+            "select payload #>> '{a}' as a, user_id as uid from orders",
+        ):
+            with self.subTest(sql=sql):
+                patches, unresolved = self._plan_one(sql, "user_id", "customer_id", ["uid"])
+                self.assertEqual(unresolved, ())
+                self.assertIn("customer_id as uid", patches[0].proposed_sql)
+
+    def test_propagate_mode_never_writes_the_same_output_twice(self):
+        for first in ("user_id", "lower(user_id) as user_id", "user_id::text"):
+            sql = f"select\n    {first},\n    user_id as customer_id,\n    total\nfrom orders\n"
+            with self.subTest(first=first):
+                patches, unresolved = self._plan_one(
+                    sql, "user_id", "customer_id", ["user_id", "customer_id"], "propagate"
+                )
+                self.assertEqual(patches, ())
+                self.assertIn("already in use", unresolved[0].reason)
+        patches, _unresolved = self._plan_one(
+            "select\n    user_id,\n    user_id as customer_id\nfrom orders\n",
+            "user_id", "customer_id", ["user_id", "customer_id"],
+        )
+        self.assertIn(
+            "customer_id as user_id,\n    customer_id as customer_id", patches[0].proposed_sql
+        )
+
+    def test_a_patch_that_fails_its_own_check_is_refused(self):
+        with mock.patch(
+            "lineage_agent.bundling._preserve_simple_output_alias",
+            side_effect=lambda original, proposed, *_rest: (proposed, 1),
+        ):
+            patches, unresolved = self._plan_one(
+                "select\n    user_id\nfrom orders\n", "user_id", "customer_id", ["user_id"]
+            )
+        self.assertEqual(patches, ())
+        self.assertIn("its own check", unresolved[0].reason)
 
     def test_an_accented_name_is_one_name(self):
         patches, _unresolved = self._plan_one(
@@ -614,6 +667,8 @@ class ModelPatchPlanningTests(unittest.TestCase):
             "(user_id)",
             "case when guest then 0 else user_id end",
             "user_id::double precision",
+            "cast(user_id as text)",
+            'user_id collate "C"',
         ):
             with self.subTest(item=item):
                 patches, unresolved = self._plan_one(

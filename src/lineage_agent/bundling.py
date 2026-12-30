@@ -27,8 +27,10 @@ DATE_PARTS = frozenset(
 )
 # A bare column inside these names a field of the result.
 FIELD_NAMING_FUNCTIONS = frozenset({"struct", "struct_pack"})
-# Strings and comments that SQL dialects end in different places.
-AMBIGUOUS_TEXT_RE = re.compile(r"\\['\"]|^[ \t]*#", re.MULTILINE)
+# PostgreSQL names an unaliased cast after the column in it.
+CAST_FUNCTIONS = frozenset({"cast", "try_cast", "safe_cast"})
+# A string that SQL dialects end in different places.
+AMBIGUOUS_TEXT_RE = re.compile(r"\\['\"]")
 RELATION_CALL_RE = re.compile(r"\b(?:ref|source)\s*\(([^)]*)\)")
 # A word that can stand directly before, or directly after, a column reference.
 # A name in any other position is an alias, a type, a relation, or a date part.
@@ -272,7 +274,7 @@ def _positioned_tokens(
 
 
 def _projects_star(sql: str, tokens: tuple[tuple[str, str], ...]) -> bool:
-    """Report a `*` projection, but not `count(*)` or a multiplication.
+    """Report a `*` that stands for columns, but not `count(*)` or a multiplication.
 
     A multiplication has an operand on both sides, so a `*` that starts a select
     item, follows a dot, or ends a select item is a projection. The last case
@@ -288,10 +290,15 @@ def _projects_star(sql: str, tokens: tuple[tuple[str, str], ...]) -> bool:
         ("punctuation", "."),
     }
     ends = {("punctuation", ","), ("identifier", "from"), None}
-    padded = (None, *tokens, None)
+    padded = (None, None, *tokens, None)
     return any(
-        token == ("punctuation", "*") and (before in starts or after in ends)
-        for before, token, after in zip(padded, padded[1:], padded[2:])
+        token == ("punctuation", "*")
+        and (
+            before in starts
+            or after in ends
+            or (before == ("punctuation", "(") and function != ("identifier", "count"))
+        )
+        for function, before, token, after in zip(padded, padded[1:], padded[2:], padded[3:])
     )
 
 
@@ -350,9 +357,9 @@ def _name_uses(sql: str, old: str) -> _NameUses:
 
     for index, token in enumerate(tokens):
         value = token[1]
-        if value in {"(", "["}:
+        if value in {"(", "[", "{"}:
             openers.append(index)
-        elif value in {")", "]"} and openers:
+        elif value in {")", "]", "}"} and openers:
             openers.pop()
         elif not openers and projecting and token == ("punctuation", ","):
             close_item(index)
@@ -366,6 +373,7 @@ def _name_uses(sql: str, old: str) -> _NameUses:
             continue
 
         after = tokens[index + 1] if index + 1 < len(tokens) else None
+        following = tokens[index + 2] if index + 2 < len(tokens) else None
         start = index
         while start >= 2 and tokens[start - 1] == ("punctuation", "."):
             start -= 2
@@ -393,7 +401,6 @@ def _name_uses(sql: str, old: str) -> _NameUses:
         item_ends = {("punctuation", ","), ("identifier", "from"), None}
         if after is not None and after[0] == "identifier" and not ends:
             # `o.user_id buyer`: an output name written without `as`.
-            following = tokens[index + 2] if index + 2 < len(tokens) else None
             ends = projecting and not openers and following in item_ends
 
         whole_argument = (
@@ -404,6 +411,8 @@ def _name_uses(sql: str, old: str) -> _NameUses:
         names_something_else = (
             in_relation
             or before in {("punctuation", "::"), ("operator", ":")}
+            or any(tokens[position][1] == "{" for position in openers)
+            or _is_type_argument(before, after, following)
             or (function in FIELD_NAMING_FUNCTIONS and whole_argument)
             or (function in {"convert", "try_convert"} and before == ("punctuation", "("))
             or (function == "extract" and after == ("identifier", "from"))
@@ -429,6 +438,21 @@ def _name_uses(sql: str, old: str) -> _NameUses:
     return uses
 
 
+def _is_type_argument(
+    before: tuple[str, str] | None,
+    after: tuple[str, str] | None,
+    following: tuple[str, str] | None,
+) -> bool:
+    """Report `date` in `array<date>` or `struct<date: string>`."""
+    if before == ("operator", "<") and after == ("operator", ":"):
+        return True
+    return (
+        before in {("operator", "<"), ("punctuation", ",")}
+        and after == ("operator", ">")
+        and (following is None or following[1] in {")", ",", ">", "[", "as", "from"})
+    )
+
+
 def _closing(tokens: tuple[tuple[str, str], ...], opener: int) -> int:
     depth = 0
     for index in range(opener, len(tokens)):
@@ -448,15 +472,21 @@ def _is_column(item: tuple[tuple[str, str], ...], name: tuple[str, str]) -> bool
 def _has_own_name(item: tuple[tuple[str, str], ...]) -> bool:
     """Report a select item whose output name cannot come from the column.
 
-    PostgreSQL names an unaliased cast, subscript, or CASE after the column in
-    it. An alias, or a function call around everything, rules that out.
+    PostgreSQL names an unaliased cast, collation, subscript, or CASE after the
+    column in it. An alias, or a function call around everything, rules that out.
     """
     depth = 0
     for token in item:
         depth += (token[1] in {"(", "["}) - (token[1] in {")", "]"})
         if depth == 0 and token == ("identifier", "as"):
             return True
-    if item[0][0] == "identifier" and item[1:2] == (("punctuation", "("),):
+    if ("identifier", "collate") in item:
+        return False
+    if (
+        item[0][0] == "identifier"
+        and item[0][1] not in CAST_FUNCTIONS
+        and item[1:2] == (("punctuation", "("),)
+    ):
         rest = item[_closing(item, 1) + 1 :]
         while rest and rest[0][1] in {"over", "filter"} and rest[1:2] == (
             ("punctuation", "("),
@@ -498,32 +528,40 @@ def _relation_names(sql: str, tokens: tuple[tuple[str, str], ...]) -> frozenset[
             break
         elif in_relation and depth == 0 and token[0] == "identifier":
             names.add(token[1])
-    return frozenset(names)
+    return frozenset(names - {"as"})
 
 
 def _uses_relation_oddly(sql: str, tokens: tuple[tuple[str, str], ...], old: str) -> bool:
     """Report a qualifier that is not the relation, or a relation used as a value.
 
-    `payload.user_id` can be a field of a column, and `to_jsonb(orders)` carries
-    every column under its own name.
+    `payload.user_id` can be a field of a column, and `to_jsonb(orders)` or
+    `orders as row` carries every column under its own name.
     """
     names = _relation_names(sql, tokens)
     padded = (*tokens, None)
-    openers = 0
+    depth = 0
+    in_relation = False
     for index, token in enumerate(tokens):
-        openers += (token[1] in {"(", "["}) - (token[1] in {")", "]"})
+        depth += (token[1] in {"(", "["}) - (token[1] in {")", "]"})
+        if depth == 0 and token == ("identifier", "from"):
+            in_relation = True
+        elif depth == 0 and in_relation and _starts_clause(tokens, index):
+            in_relation = False
         if token[0] != "identifier":
             continue
-        qualified = index >= 2 and tokens[index - 1] == ("punctuation", ".")
-        if token[1] == old.casefold() and qualified and tokens[index - 2][1] not in names:
-            return True
-        if (
-            token[1] in names
-            and token[1] != old.casefold()
-            and openers > 0
-            and tokens[index - 1] in {("punctuation", "("), ("punctuation", ",")}
-            and padded[index + 1] in {("punctuation", ")"), ("punctuation", ",")}
-        ):
+        before, after = tokens[index - 1] if index else None, padded[index + 1]
+        qualified = before == ("punctuation", ".")
+        if token[1] == old.casefold():
+            if qualified and index >= 2 and tokens[index - 2][1] not in names:
+                return True
+            continue
+        if token[1] not in names or in_relation or qualified:
+            continue
+        is_output_name = before is not None and (
+            before[1] in {")", "]"}
+            or (before[0] == "identifier" and before[1] not in WORDS_BEFORE_A_COLUMN)
+        )
+        if not is_output_name and after not in {("punctuation", "."), ("punctuation", "(")}:
             return True
     return False
 
@@ -539,6 +577,8 @@ def _reads_differently(sql: str, tokens: tuple[tuple[str, str], ...], old: str) 
         return True
     quoted: set[bool] = set()
     for token, start in zip(tokens, _positioned_tokens(sql)[1]):
+        if token == ("operator", "#") and sql[start + 1 : start + 2] not in {">", "-"}:
+            return True
         if token != ("identifier", old.casefold()):
             continue
         quoted.add(sql[start] == '"')
@@ -746,12 +786,20 @@ def _unsupported_automatic_repair(
             f"Automatic repair cannot prove that `{old}` belongs to the model's "
             "relation, or that the relation is not used as a whole."
         )
-    if _takes_new_name(tokens, old, new):
+    uses = _name_uses(sql, old)
+    writes_old_name = bool(uses.outputs or uses.alias or uses.unnamed)
+    if _takes_new_name(tokens, old, new) or (
+        # Propagate mode would give a second output the new name.
+        downstream_mode == "propagate"
+        and writes_old_name
+        and old_folded != new.casefold()
+        and new.casefold() in identifiers
+    ):
         return (
             f"Automatic repair found `{new}` already in use in the model, so the "
             "renamed column could be confused with it."
         )
-    if _name_uses(sql, old).other:
+    if uses.other:
         return (
             f"Automatic repair found `{old}` used as something other than a column, "
             "such as a type, a date part, a relation, or the name of an unrelated "
